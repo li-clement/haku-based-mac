@@ -44,11 +44,16 @@ if(NOT TARGET FEXCore)
 endif()
 
 if(NOT TARGET nc_fex)
-  add_library(nc_fex STATIC
+  set(NC_FEX_SRCS
     "${HAKUX_FEX_DIR}/Source/Common/HostFeatures.cpp"
     "${HAKUX_FEX_DIR}/Source/Common/CPUInfo.cpp"
-    "${HAKUX_FEX_DIR}/Source/Common/Linux/LinuxVersion.cpp"
   )
+  if(NOT APPLE)
+    list(APPEND NC_FEX_SRCS
+      "${HAKUX_FEX_DIR}/Source/Common/Linux/LinuxVersion.cpp"
+    )
+  endif()
+  add_library(nc_fex STATIC ${NC_FEX_SRCS})
   target_compile_features(nc_fex PUBLIC cxx_std_20)
   target_include_directories(nc_fex PUBLIC
     "${HAKUX_FEX_DIR}/Source"
@@ -60,5 +65,12 @@ if(NOT TARGET nc_fex)
     ARCHITECTURE_arm64=1 _LARGEFILE64_SOURCE
     "FEX_PRESERVE_ALL_ATTR=__attribute__((preserve_all))" FEX_HAS_PRESERVE_ALL_ATTR=1
   )
-  target_link_libraries(nc_fex PUBLIC FEXCore FEXCore_Base JemallocLibs FEXHeaderUtils range-v3::range-v3 log)
+  if(APPLE)
+    # AppleClang 下 range-v3 meta.hpp 默认对 std 容器的前置声明与新版 libc++ 冲突，禁用之
+    target_compile_definitions(nc_fex PRIVATE META_NO_STD_FORWARD_DECLARATIONS=1)
+  endif()
+  target_link_libraries(nc_fex PUBLIC FEXCore FEXCore_Base JemallocLibs FEXHeaderUtils range-v3::range-v3)
+  if(ANDROID)
+    target_link_libraries(nc_fex PUBLIC log)
+  endif()
 endif()

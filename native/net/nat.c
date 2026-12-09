@@ -21,6 +21,9 @@
 
 #include <libslirp.h>
 
+/* 兼容不同版本 libslirp（4.7.0 为 ssize_t，后续提交引入 slirp_ssize_t） */
+typedef __typeof__(((SlirpWriteCb)0)(NULL, 0, NULL)) nc_slirp_ssize_t;
+
 #include <arpa/inet.h>
 #include <poll.h>
 #include <string.h>
@@ -53,10 +56,10 @@ static int64_t now_ns(void)
 
 /* ------------------------------------------------- libslirp's callbacks */
 
-static slirp_ssize_t cb_send_packet(const void *buf, size_t len, void *opaque)
+static nc_slirp_ssize_t cb_send_packet(const void *buf, size_t len, void *opaque)
 {
     nc_net_deliver(buf, len);
-    return (slirp_ssize_t)len;
+    return (nc_slirp_ssize_t)len;
 }
 
 static void cb_guest_error(const char *msg, void *opaque)

@@ -6,7 +6,9 @@
 #define HW_XBOX_HLE_UTIL_THREAD_H
 
 #include <pthread.h>
+#ifndef __APPLE__
 #include <semaphore.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
@@ -20,7 +22,14 @@ typedef struct HleCond {
 } HleCond;
 
 typedef struct HleSem {
+#ifdef __APPLE__
+    /* macOS 上 POSIX 未命名 sem_init 已废弃不可用，改用互斥锁+条件变量实现 */
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    int count;
+#else
     sem_t s;
+#endif
 } HleSem;
 
 /* Set / reset by hand; waiters wait for "set". */

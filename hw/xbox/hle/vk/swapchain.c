@@ -36,7 +36,9 @@
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 
+#ifdef __ANDROID__
 #include <android/native_window.h>
+#endif
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
@@ -71,7 +73,10 @@ static struct {
     PsFrame fr[PS_FRAMES];
     unsigned cur;
     /* the window */
-    struct ANativeWindow *win;
+    HlePresentWin *win;
+#ifdef __APPLE__
+    const void *layer;
+#endif
     int64_t lost_ns;            /* its surface was lost then: tried again a while after */
     VkSurfaceKHR surf;
     VkSwapchainKHR sc;
@@ -505,6 +510,9 @@ static void drop_window(void)
         g_ps.surf = VK_NULL_HANDLE;
     }
     g_ps.win = NULL;
+#ifdef __APPLE__
+    g_ps.layer = NULL;
+#endif
 }
 
 static bool make_swapchain(uint32_t w, uint32_t h)
@@ -657,13 +665,21 @@ static void lose_window(void)
     drop_window();
 }
 
-bool hle_present_unchanged(struct ANativeWindow *win, uint64_t key)
+bool hle_present_unchanged(HlePresentWin *win, uint64_t key)
 {
+#ifdef __APPLE__
+    if (!g_ps.shown || !win || !win->metal_layer || win->metal_layer != g_ps.layer || g_ps.stale ||
+        !g_ps.sc || key != g_ps.shown_key || win->width != g_ps.wsize.width ||
+        win->height != g_ps.wsize.height || hle_disp_gamma_seq() != g_ps.ramp_gen) {
+        return false;
+    }
+#else
     if (!g_ps.shown || !win || win != g_ps.win || g_ps.stale || !g_ps.sc || key != g_ps.shown_key ||
         (uint32_t)ANativeWindow_getWidth(win) != g_ps.wsize.width ||
         (uint32_t)ANativeWindow_getHeight(win) != g_ps.wsize.height || hle_disp_gamma_seq() != g_ps.ramp_gen) {
         return false;
     }
+#endif
     uint32_t gen, swap_id;
     const bool front = hle_disp_front(&gen, &swap_id);
     if (front != g_ps.have) {
@@ -672,7 +688,7 @@ bool hle_present_unchanged(struct ANativeWindow *win, uint64_t key)
     return !front || (gen == g_ps.f.gen && swap_id == g_ps.f.swap_id);
 }
 
-bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
+bool hle_present_begin(HlePresentWin *win, uint32_t *w, uint32_t *h)
 {
     if (g_ps.failed || !hle_vk_ready() || hle_vk_lost()) {
         return false;
@@ -688,6 +704,30 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
     }
     /* a lost surface's window may come back at the same address: a while
      * later, whatever window there is gets a new one */
+#ifdef __APPLE__
+    const void *layer = win ? win->metal_layer : NULL;
+    if (layer != g_ps.layer && (!layer || hle_now_ns() - g_ps.lost_ns > 250000000ll)) {
+        drop_window();
+        if (layer) {
+            VkMetalSurfaceCreateInfoEXT sci = {
+                .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
+                .pLayer = layer,
+            };
+            if (vkCreateMetalSurfaceEXT(g_hvk.inst, &sci, NULL, &g_ps.surf) != VK_SUCCESS) {
+                g_ps.surf = VK_NULL_HANDLE;
+                g_ps.lost_ns = hle_now_ns();
+                hle_log("hakuX-hle-back", "present: 无法为 CAMetalLayer 创建 Vulkan Surface");
+            } else {
+                g_ps.win = win;
+                g_ps.layer = layer;
+            }
+        }
+    }
+    if (!g_ps.surf || !win) {
+        return false;
+    }
+    const uint32_t ww = win->width, wh = win->height;
+#else
     if (win != g_ps.win && (!win || hle_now_ns() - g_ps.lost_ns > 250000000ll)) {
         drop_window();
         if (win) {
@@ -706,6 +746,7 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
         return false;
     }
     const uint32_t ww = (uint32_t)ANativeWindow_getWidth(win), wh = (uint32_t)ANativeWindow_getHeight(win);
+#endif
     if ((!g_ps.sc || g_ps.stale || ww != g_ps.wsize.width || wh != g_ps.wsize.height) && !make_swapchain(ww, wh)) {
         return false;
     }

@@ -6,9 +6,34 @@
 #   volk, glslang, spirv_reflect, vma, root/subprojects/nv2a_vsh_cpu.
 set(NC_DEPS "D:/tools/native-deps" CACHE PATH "native core third-party sources")
 
+if(APPLE)
+  set(_nc_vk_inc "")
+  if(DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/include/vulkan/vulkan.h")
+    set(_nc_vk_inc "$ENV{VULKAN_SDK}/include")
+  else()
+    file(GLOB _nc_vk_sdks "$ENV{HOME}/VulkanSDK/*/macOS/include")
+    list(SORT _nc_vk_sdks ORDER DESCENDING)
+    foreach(_dir IN LISTS _nc_vk_sdks)
+      if(EXISTS "${_dir}/vulkan/vulkan.h")
+        set(_nc_vk_inc "${_dir}")
+        break()
+      endif()
+    endforeach()
+  endif()
+  if(NOT _nc_vk_inc)
+    set(_nc_vk_inc "${NC_DEPS}/SDL3/src/video/khronos")
+  endif()
+  set(NC_VULKAN_INCLUDE_DIR "${_nc_vk_inc}" CACHE PATH "macOS Vulkan 头文件目录")
+endif()
+
 add_library(nc_volk STATIC "${NC_DEPS}/volk/volk.c")
 target_include_directories(nc_volk PUBLIC "${NC_DEPS}/volk")
-target_compile_definitions(nc_volk PUBLIC VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+if(APPLE)
+  target_include_directories(nc_volk PUBLIC "${NC_VULKAN_INCLUDE_DIR}")
+  target_compile_definitions(nc_volk PUBLIC VK_NO_PROTOTYPES VK_USE_PLATFORM_METAL_EXT)
+else()
+  target_compile_definitions(nc_volk PUBLIC VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+endif()
 
 add_library(nc_spirv_reflect STATIC "${NC_DEPS}/spirv_reflect/spirv_reflect.c")
 target_include_directories(nc_spirv_reflect PUBLIC "${NC_DEPS}/spirv_reflect")
@@ -87,7 +112,10 @@ target_include_directories(hakux_hle PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
 target_compile_definitions(hakux_hle PUBLIC CONFIG_VULKAN=1 HAKUX_HLE_GPU=1 HAKUX_NATIVE_CORE=1)
 target_compile_options(hakux_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
 target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
-                      glslang-default-resource-limits android log)
+                      glslang-default-resource-limits)
+if(ANDROID)
+  target_link_libraries(hakux_hle PUBLIC android log)
+endif()
 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
@@ -107,4 +135,9 @@ add_library(hakux_apu STATIC
 target_include_directories(hakux_apu PRIVATE "${NC_REPO}")
 target_compile_options(hakux_apu PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare
                        -Wno-unused-variable)
-target_link_libraries(hakux_apu PUBLIC hakux_hle aaudio log)
+target_link_libraries(hakux_apu PUBLIC hakux_hle)
+if(ANDROID)
+  target_link_libraries(hakux_apu PUBLIC aaudio log)
+elseif(APPLE)
+  target_link_libraries(hakux_apu PUBLIC "-framework AudioToolbox")
+endif()

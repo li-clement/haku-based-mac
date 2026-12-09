@@ -45,6 +45,33 @@ static inline bool hle_prop_new(HleProp *p, const char *name, char v[PROP_VALUE_
     strcpy(p->last, v);
     return !first && v[0];
 }
+#else
+#include <stdbool.h>
+
+#ifndef PROP_VALUE_MAX
+#define PROP_VALUE_MAX 92
+#endif
+
+/* 非 Android 平台无系统属性服务，统一返回空值 */
+static inline int hle_prop_get(const char *name, char v[PROP_VALUE_MAX])
+{
+    (void)name;
+    v[0] = 0;
+    return 0;
+}
+
+typedef struct HleProp {
+    char last[PROP_VALUE_MAX];
+    bool polled;
+} HleProp;
+
+static inline bool hle_prop_new(HleProp *p, const char *name, char v[PROP_VALUE_MAX])
+{
+    (void)p;
+    (void)name;
+    v[0] = 0;
+    return false;
+}
 #endif
 
 #endif

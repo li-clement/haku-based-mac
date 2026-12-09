@@ -33,7 +33,16 @@ typedef struct NcVm {
     uint32_t *rmap;        /* per physical page: the user VA mapping it (besides the window), or 0 */
     uint8_t *wp;           /* per physical page: dirty tracking's (NC_WP_*); 0 not tracked */
     uint8_t *pin;          /* per physical page: NC_PIN_KNOWN | lock count (nc_vm_pin) */
+    uint32_t host_page;    /* 宿主页大小（Linux/Android 4096，Apple Silicon 16384） */
+    uint32_t *slot_pa;     /* 仅 host_page > NC_PAGE：每 16 KiB 用户 VA 槽绑定的物理基址，或 NC_SLOT_EMPTY / NC_SLOT_SPLIT */
+    uint8_t *slot_mask;    /* 仅 host_page > NC_PAGE：每 16 KiB 用户 VA 槽内已映射 4 KiB 子页位图 (bit 0..3) */
+    uint32_t *hblock_va;   /* 仅 host_page > NC_PAGE：每 16 KiB 物理块绑定的直通用户 VA 槽基址，或 NC_SLOT_EMPTY */
 } NcVm;
+
+/* NcVm.page_used 取值：1 已分配，NC_PAGE_SLOT_HOLD 表示 16 KiB 直通槽保留占位（不可外借，可供同槽复用） */
+#define NC_PAGE_SLOT_HOLD 2u
+#define NC_SLOT_EMPTY     0xFFFFFFFFu
+#define NC_SLOT_SPLIT     0xFFFFFFFEu
 
 /* NcVm.wp: protected in every view, unwritten since; written since (a guest
  * store's fault opened only the view it came through: the others may still
@@ -152,6 +161,13 @@ bool nc_vm_claim_phys(NcVm *vm, uint32_t pa, uint32_t len);
 
 /* Allocate physical pages and map them at va. */
 bool nc_vm_alloc_at(NcVm *vm, uint32_t va, uint32_t len, uint32_t *pa_out);
+/* 为用户空间 [va, va + len) 分配并映射缺失页面（在 host_page > NC_PAGE 时按 16 KiB 直通槽复用/分配） */
+bool nc_vm_alloc_user_pages(NcVm *vm, uint32_t va, uint32_t len, bool zero);
+/* 16 KiB 宿主页辅助查询与单视图解保护 */
+bool nc_vm_is_split_va(const NcVm *vm, uint32_t va);
+bool nc_vm_host_page_has_noaccess(const NcVm *vm, uint32_t pa);
+bool nc_vm_host_page_has_wp(const NcVm *vm, uint32_t pa);
+void nc_vm_open_host_view(NcVm *vm, uint32_t pa, void *at, bool all_views);
 /* Physical RAM not in use (bytes). */
 uint32_t nc_vm_free_bytes(const NcVm *vm);
 /* The free physical runs of 64 KiB or more (pa+size), their count and the

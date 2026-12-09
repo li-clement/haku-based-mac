@@ -24,7 +24,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include "hw/xbox/hle/prop.h"
 
 #include "hw/xbox/hle/core/xbe.h"

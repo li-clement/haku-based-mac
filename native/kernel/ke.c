@@ -70,7 +70,12 @@ static uint64_t g_entry_ns, g_entry_coarse;
 static uint64_t coarse_ns(void)
 {
     struct timespec ts;
+#ifdef __APPLE__
+    /* macOS 无 CLOCK_MONOTONIC_COARSE，改用近似单调时钟 */
+    clock_gettime(CLOCK_MONOTONIC_RAW_APPROX, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+#endif
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 

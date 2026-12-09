@@ -29,7 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include "hw/xbox/hle/prop.h"
 
 #define SCAN_MAX 300

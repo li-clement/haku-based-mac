@@ -17,8 +17,10 @@
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/mem/barrier.h"
 #include "native/core/mmio.h"
+#include "native/cpu/cpu.h"
 
 #include <dlfcn.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <string.h>
 #include <stdio.h>
@@ -30,6 +32,39 @@ static NcVm *g_vm;
  * test_and_clear still reports (a page's protection is its dirty bit
  * otherwise: protected <=> clean) */
 static uint8_t *g_hdirty;
+
+/* 16 KiB 宿主页模式下，同块内 noaccess 伪共享邻居的热点统计（超过阈值提前解锁，防止高频信号风暴） */
+#define NBR16K_HOT 256u
+#define NBR16K_MS  100u
+static uint16_t *g_nbr16k_n;
+static uint32_t *g_nbr16k_t;
+static int g_nbr16k_lock;
+
+static uint32_t host_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static bool nbr16k_is_hot(uint32_t pa)
+{
+    if (!g_nbr16k_n || !g_nbr16k_t) {
+        return false;
+    }
+    const uint32_t h = pa / g_vm->host_page;
+    const uint32_t now = host_now_ms();
+    while (__atomic_exchange_n(&g_nbr16k_lock, 1, __ATOMIC_ACQUIRE)) {
+        sched_yield();
+    }
+    if (now - g_nbr16k_t[h] > NBR16K_MS) {
+        g_nbr16k_t[h] = now;
+        g_nbr16k_n[h] = 0;
+    }
+    const bool hot = ++g_nbr16k_n[h] > NBR16K_HOT;
+    __atomic_store_n(&g_nbr16k_lock, 0, __ATOMIC_RELEASE);
+    return hot;
+}
 
 
 /* A page without access, given it back the way a guest access's fault does
@@ -53,7 +88,16 @@ static void va_load(uint32_t va, uint32_t len)
     for (uint32_t a = va & ~(NC_PAGE - 1); a < va + len; a += NC_PAGE) {
         const uint32_t pa = nc_vm_phys(g_vm, a);
         if (pa < g_vm->ram_size) {
-            stale_open(pa, false);
+            if (g_vm->host_page > NC_PAGE) {
+                /* 同 16 KiB 宿主页任一邻居处于 noaccess 时硬件为 PROT_NONE，需一并回读解锁以防 EFAULT */
+                const uint32_t hp = g_vm->host_page;
+                const uint32_t spa = pa & ~(hp - 1u);
+                for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
+                    stale_open(q, false);
+                }
+            } else {
+                stale_open(pa, false);
+            }
         }
     }
 }
@@ -83,6 +127,11 @@ void nc_hle_dirty_init(NcVm *vm)
 {
     g_vm = vm; /* every page starts dirty (unprotected) */
     g_hdirty = calloc(vm->ram_size / NC_PAGE, 1);
+    if (vm->host_page > NC_PAGE) {
+        const size_t nh = vm->ram_size / vm->host_page;
+        g_nbr16k_n = calloc(nh, sizeof(uint16_t));
+        g_nbr16k_t = calloc(nh, sizeof(uint32_t));
+    }
     nc_vm_write_hook = hle_va_store;
     nc_vm_read_hook = va_load;
     nc_vm_free_hook = freed;
@@ -286,10 +335,16 @@ static void first_write(uint32_t pa, uint32_t len)
  * (an emulated one, nc_ram_emulate): counted as the guest's would be */
 static void guest_stored(uint32_t pa, uint32_t len)
 {
-    if (g_vm->wp[pa / NC_PAGE] == NC_WP_CLEAN) {
+    const uint32_t p = pa & ~(NC_PAGE - 1u);
+    const uint8_t wp = __atomic_load_n(&g_vm->wp[p / NC_PAGE], __ATOMIC_ACQUIRE);
+    if (wp == NC_WP_CLEAN) {
         first_write(pa, len);
-    } else if (g_vm->wp[pa / NC_PAGE] == NC_WP_WRITTEN) {
+    } else if (wp == NC_WP_WRITTEN) {
         make_dirty(pa);
+    }
+    /* Split 槽与 noaccess 邻居即使 wp == 0 也需通知写追踪顺序号与缓存清理 */
+    if (g_vm->host_page > NC_PAGE && !wp) {
+        hle_mem_host_wrote(pa, len);
     }
 }
 
@@ -391,11 +446,25 @@ void hle_va_store(uint32_t va, uint32_t len)
          * bitmaps from its map cache into an old frame buffer's memory; the
          * reads failed and its scope reticle sampled the frame buffer's
          * leftover bytes. */
-        stale_open(pa, true);
-        if (g_vm->wp[pa / NC_PAGE] == NC_WP_CLEAN) {
-            first_write(pa, len);
-        } else if (g_vm->wp[pa / NC_PAGE] == NC_WP_WRITTEN) {
-            make_dirty(pa);             /* written already: its other views opened for the host */
+        if (g_vm->host_page > NC_PAGE) {
+            /* 16 KiB 模式下整个物理宿主块的保护状态共同决定硬件权限：先解锁全块 noaccess 与 clean */
+            const uint32_t hp = g_vm->host_page;
+            const uint32_t spa = pa & ~(hp - 1u);
+            for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
+                stale_open(q, true);
+                if (g_vm->wp[q / NC_PAGE] == NC_WP_CLEAN) {
+                    first_write(q, NC_PAGE);
+                } else if (g_vm->wp[q / NC_PAGE] == NC_WP_WRITTEN) {
+                    make_dirty(q);
+                }
+            }
+        } else {
+            stale_open(pa, true);
+            if (g_vm->wp[pa / NC_PAGE] == NC_WP_CLEAN) {
+                first_write(pa, len);
+            } else if (g_vm->wp[pa / NC_PAGE] == NC_WP_WRITTEN) {
+                make_dirty(pa);             /* written already: its other views opened for the host */
+            }
         }
     }
 }
@@ -454,6 +523,72 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
     if (pa == UINT32_MAX || pa >= g_vm->ram_size) {
         return false;
     }
+    if (g_vm->host_page > NC_PAGE) {
+        const uint32_t hp = g_vm->host_page;
+        const uint32_t spa = pa & ~(hp - 1u);
+
+        /* 分支 0：Split Slot 非同余慢路径（硬件维持 PROT_NONE，优先检查真 noaccess 再仿真） */
+        if (nc_vm_is_split_va(g_vm, (uint32_t)guest) && !nc_vm_noaccess_has(g_vm, pa)) {
+            if (nc_ram_emulate(g_vm, info, ucontext, guest_stored)) {
+                return true;
+            }
+            /* Split 槽下仅本页有 noaccess 之外不会阻塞，若指令未解码只能交由上层诊断 */
+            return false;
+        }
+
+        /* 分支 1：命中自身处于 noaccess 的 4 KiB 子页 */
+        if (nc_vm_noaccess_has(g_vm, pa)) {
+            uint32_t lo, hi;
+            bool store = true;
+            const bool known = nc_ram_access_span(g_vm, info, ucontext, &lo, &hi, &store);
+            const int nb = known ? hle_mem_stale_neighbour(lo, hi) : 0;
+            if (nb == 2 || (nb == 1 && nc_ram_emulate(g_vm, info, ucontext, guest_stored))) {
+                return true;
+            }
+            hle_mem_stale_access_rw(pa, !known || store);
+            return true;
+        }
+
+        /* 分支 2：命中 16 KiB noaccess 伪共享邻居（本 4 KiB 页允许访问，同 16 KiB 块内另有 g_na） */
+        if (nc_vm_host_page_has_noaccess(g_vm, pa)) {
+            if (!nbr16k_is_hot(pa) && nc_ram_emulate(g_vm, info, ucontext, guest_stored)) {
+                return true;
+            }
+            /* 安全网：超过伪共享热点阈值或当前指令不可仿真时，提前解锁同块所有 noaccess 子页 */
+            for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
+                stale_open(q, nc_cpu_fault_is_write(ucontext));
+            }
+            return true;
+        }
+
+        /* 若并发线程刚把同 16 KiB 块最后一个 noaccess 解开，原读指令可直接重试 */
+        if (!nc_cpu_fault_is_write(ucontext)) {
+            return true;
+        }
+
+        /* 分支 3：方案 W2 写保护命中与伪共享合并标脏 */
+        if (!nc_vm_host_page_has_wp(g_vm, pa)) {
+            static unsigned s_logged;
+            if (s_logged++ < 8) {
+                nc_log("hakuX-native-watch", "write fault at guest %08x (pa %08x), a page tracking "
+                       "doesn't hold protected", (uint32_t)guest, pa);
+            }
+            return false;
+        }
+        static int all_views = -1;
+        if (all_views < 0) {
+            all_views = getenv("NC_WP_ALL_VIEWS") != NULL;
+        }
+        for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
+            if (__atomic_load_n(&g_vm->wp[q / NC_PAGE], __ATOMIC_ACQUIRE) == NC_WP_CLEAN) {
+                dirty_sample(q);
+                hle_mem_first_write(q, NC_PAGE);
+            }
+        }
+        nc_vm_open_host_view(g_vm, pa, info->si_addr, all_views != 0);
+        return true;
+    }
+
     if (nc_vm_noaccess_has(g_vm, pa)) {
         /* a read or write of memory an image is newer than (the frame on
          * screen, a render target): the image goes in first, then the

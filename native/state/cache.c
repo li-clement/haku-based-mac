@@ -39,6 +39,14 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#ifdef __APPLE__
+#define NC_STAT_CTIM(sb) (&(sb).st_ctimespec)
+#define NC_STAT_MTIM(sb) (&(sb).st_mtimespec)
+#else
+#define NC_STAT_CTIM(sb) (&(sb).st_ctim)
+#define NC_STAT_MTIM(sb) (&(sb).st_mtim)
+#endif
+
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
@@ -511,12 +519,12 @@ static void walk(const char *root, const char *rel, Walk *w)
                 w->ctime = ctime;
                 w->capf = cap;
             }
-            w->ctime[w->nfiles] = ts_ns(&sb.st_ctim);
+            w->ctime[w->nfiles] = ts_ns(NC_STAT_CTIM(sb));
             NcCacheFile *f = &w->files[w->nfiles++];
             memset(f, 0, sizeof(*f));
             snprintf(f->path, sizeof(f->path), "%s", sub);
             f->size = (uint64_t)sb.st_size;
-            f->mtime_ns = ts_ns(&sb.st_mtim);
+            f->mtime_ns = ts_ns(NC_STAT_MTIM(sb));
         }
     }
     closedir(d);
@@ -691,7 +699,7 @@ static bool restore_drive(int p, const NcCacheDir *dirs, unsigned ndirs, const N
                                            {(time_t)(f->mtime_ns / 1000000000ull), (long)(f->mtime_ns % 1000000000ull)}};
             utimensat(AT_FDCWD, full, ts, 0);
             struct stat now;
-            index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 ? ts_ns(&now.st_ctim) : 0, f->hash);
+            index_set(key, f->size, f->mtime_ns, stat(full, &now) == 0 ? ts_ns(NC_STAT_CTIM(now)) : 0, f->hash);
             *copied += f->size;
         } else {
             nc_state_fail("the game's cache file %s can't be written back (%s)", f->path, strerror(errno));

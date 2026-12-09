@@ -12,6 +12,7 @@
  * and does not here.
  */
 #include "native/dev/dev.h"
+#include "native/compat/platform.h"
 #include "native/core/irq.h"
 #include "native/core/mmio.h"
 #include "native/core/vm.h"
@@ -443,7 +444,7 @@ static void *pcm_thread(void *arg)
             next.tv_nsec -= 1000000000;
             next.tv_sec++;
         }
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) != 0) {
+        while (nc_sleep_until_mono(&next) != 0) {
         }
         pthread_mutex_lock(&a->lock);
         transfer_po(a, 240 * 4);

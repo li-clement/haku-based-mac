@@ -163,7 +163,11 @@ typedef struct NcLink {
 } NcLink;
 
 static NcLink g_links[MAX_LINKS];
+#ifdef __ANDROID__
 static char g_hdd_root[256] = "/data/local/tmp/native/hdd";
+#else
+static char g_hdd_root[256] = "/tmp/hakux-native/hdd";
+#endif
 
 /* The retail hard disk's layout (8 GB, 512-byte sectors): partition 0 is the
  * config area, 1 the data drive (E:), 2 the system drive (C:), 3-5 the

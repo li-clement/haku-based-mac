@@ -8,15 +8,15 @@
 #define NATIVE_APP_APP_H
 
 #include "native/core/nc.h"
+#include "hw/xbox/hle/vk/swapchain.h"
 
-struct ANativeWindow;
-
-/* present.c — on the window's thread. */
+/* present.c — 在窗口线程运行 */
 bool nc_present_init(void);
-/* Once per display refresh: the newest frame (or the last one) letterboxed
- * into win, waiting for the panel; false when nothing could be presented
- * (the HLE GPU not up yet, no window). */
-bool nc_present_frame(struct ANativeWindow *win);
+/* 每次显示刷新调用一次：将最新帧（或上一帧）按设定比例缩放并绘制到 win；
+ * 返回 false 表示当前尚无可呈现条件（HLE GPU 未就绪或窗口不可用）。 */
+bool nc_present_frame(HlePresentWin *win);
+/* 释放当前窗口关联的 Vulkan Swapchain 与 Surface（需在销毁原生窗口前调用）。 */
+void nc_present_drop(void);
 /* The picture's shape on screen: the frame's own (auto: 4:3 for 640x480),
  * 4:3, 16:9 (a widescreen title's anamorphic 640x480), or the whole window. */
 enum { NC_ASPECT_AUTO, NC_ASPECT_4_3, NC_ASPECT_16_9, NC_ASPECT_STRETCH };
@@ -49,7 +49,9 @@ void nc_vk_driver_load(const char *spec);
  * system driver after a failed load: the kernel's default, 8). */
 int nc_vk_driver_kgsl_priority(void);
 
-/* vsync.c — the panel's vsyncs to the emulated display's vblank clock. */
+/* vsync.c — 将宿主显示器的垂直同步信号锁定到模拟显示的 VBlank 时钟 */
 void nc_vsync_start(void);
+void nc_vsync_stop(void);
+uint64_t nc_vsync_count(void);
 
 #endif

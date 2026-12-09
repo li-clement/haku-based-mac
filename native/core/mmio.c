@@ -7,11 +7,11 @@
  * transfer (size, direction, extension, register) needs decoding.
  */
 #include "native/core/mmio.h"
+#include "native/compat/sigctx.h"
 #include <stdlib.h>
 #include <time.h>
 
 #include <stdio.h>
-#include <ucontext.h>
 #include <unistd.h>
 
 #define MAX_DEVS  16
@@ -183,19 +183,6 @@ static bool decode(uint32_t insn, Access *a)
     return decode_single(insn, a) || decode_pair(insn, a);
 }
 
-/* The FP/SIMD register file in the signal frame. */
-static struct fpsimd_context *fpsimd(ucontext_t *uc)
-{
-    struct _aarch64_ctx *h = (struct _aarch64_ctx *)uc->uc_mcontext.__reserved;
-    while (h->magic) {
-        if (h->magic == FPSIMD_MAGIC) {
-            return (struct fpsimd_context *)h;
-        }
-        h = (struct _aarch64_ctx *)((uint8_t *)h + h->size);
-    }
-    return NULL;
-}
-
 bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext)
 {
     const uint64_t guest = nc_vm_guest_of(vm, info->si_addr);
@@ -206,23 +193,25 @@ bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext)
     if (!dev) {
         return false;
     }
-    ucontext_t *uc = ucontext;
-    mcontext_t *mc = &uc->uc_mcontext;
+    const uintptr_t pc = nc_sig_pc(ucontext);
     Access a;
-    if (!decode(*(const uint32_t *)(uintptr_t)mc->pc, &a)) {
+    if (!decode(*(const uint32_t *)pc, &a)) {
         return false;
     }
     if (a.prefetch) {
-        mc->pc += 4;
+        nc_sig_set_pc(ucontext, pc + 4);
         return true;
     }
-    struct fpsimd_context *fp = a.fp ? fpsimd(uc) : NULL;
-    if (a.fp && !fp) {
+    if (a.fp && (!nc_sig_vreg_ptr(ucontext, a.rt) ||
+                 (a.count == 2 && !nc_sig_vreg_ptr(ucontext, a.rt2)))) {
         return false;
     }
     /* The first element's guest address: the fault address, except for pairs
      * (either element may be the one that faulted): from the base register. */
-    uint64_t *rn = a.rn == 31 ? (uint64_t *)&mc->sp : (uint64_t *)&mc->regs[a.rn];
+    uint64_t *rn = nc_sig_base_ptr(ucontext, a.rn);
+    if (!rn) {
+        return false;
+    }
     uint32_t first = (uint32_t)guest;
     if (a.count == 2) {
         const uint64_t host = *rn + (a.wb == 1 ? 0 : a.imm);
@@ -236,41 +225,43 @@ bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext)
     for (unsigned e = 0; e < a.count; e++) {
         const unsigned rt = e ? a.rt2 : a.rt;
         const uint32_t off = first + e * a.bytes - dev->base;
+        __uint128_t *vreg = a.fp ? nc_sig_vreg_ptr(ucontext, rt) : NULL;
         if (a.bytes == 16) {
             if (a.store) {
-                const __uint128_t q = fp->vregs[rt];
+                const __uint128_t q = *vreg;
                 dev->write(dev->opaque, off, (uint64_t)q, 8);
                 dev->write(dev->opaque, off + 8, (uint64_t)(q >> 64), 8);
                 v = (uint64_t)q;
             } else {
                 const uint64_t lo = dev->read(dev->opaque, off, 8), hi = dev->read(dev->opaque, off + 8, 8);
-                fp->vregs[rt] = (__uint128_t)lo | ((__uint128_t)hi << 64);
+                *vreg = (__uint128_t)lo | ((__uint128_t)hi << 64);
                 v = lo;
             }
             continue;
         }
         const uint64_t mask = a.bytes < 8 ? (1ull << (8 * a.bytes)) - 1 : ~0ull;
         if (a.store) {
-            v = (a.fp ? (uint64_t)fp->vregs[rt] : rt == 31 ? 0 : mc->regs[rt]) & mask;
+            const uint64_t raw = a.fp ? (uint64_t)*vreg : (rt == 31 ? 0 : nc_sig_reg(ucontext, rt));
+            v = raw & mask;
             dev->write(dev->opaque, off, v, a.bytes);
         } else {
             v = dev->read(dev->opaque, off, a.bytes) & mask;
             if (a.fp) {
-                fp->vregs[rt] = (__uint128_t)v;
+                *vreg = (__uint128_t)v;
             } else if (rt != 31) {
                 uint64_t r = v;
                 if (a.sign) {
                     const int64_t sv = sext(v, 8 * a.bytes);
                     r = a.to64 ? (uint64_t)sv : (uint32_t)sv;
                 }
-                mc->regs[rt] = r;
+                nc_sig_set_reg(ucontext, rt, r);
             }
         }
     }
     if (a.wb) {
         *rn += a.imm;
     }
-    mc->pc += 4;
+    nc_sig_set_pc(ucontext, pc + 4);
 
     g_total++;
     count((uint32_t)guest, a.store, v);
@@ -310,9 +301,9 @@ bool nc_mmio_fault(const NcVm *vm, const siginfo_t *info, void *ucontext)
 /* The host address a decoded load or store's first element is at: its base
  * register and offset (the fault address may lie further in, an access
  * that crosses into the page that faulted, or be either of a pair's) */
-static bool access_ea(uint32_t insn, const Access *a, const mcontext_t *mc, uint64_t *ea)
+static bool access_ea(uint32_t insn, const Access *a, const void *ucontext, uint64_t *ea)
 {
-    const uint64_t base = a->rn == 31 ? mc->sp : mc->regs[a->rn];
+    const uint64_t base = a->rn == 31 ? (uint64_t)nc_sig_sp(ucontext) : nc_sig_reg(ucontext, a->rn);
     if (a->count == 2) {
         *ea = base + (a->wb == 1 ? 0 : a->imm);
         return true;
@@ -323,7 +314,7 @@ static bool access_ea(uint32_t insn, const Access *a, const mcontext_t *mc, uint
     }
     if ((insn & 0x3b200c00u) == 0x38200800u) {          /* register offset */
         const unsigned rm = (insn >> 16) & 31;
-        uint64_t off = rm == 31 ? 0 : mc->regs[rm];
+        uint64_t off = rm == 31 ? 0 : nc_sig_reg(ucontext, rm);
         switch ((insn >> 13) & 7) {
         case 2:                                         /* UXTW */
             off = (uint32_t)off;
@@ -346,11 +337,11 @@ static bool access_ea(uint32_t insn, const Access *a, const mcontext_t *mc, uint
 
 /* The access's first element's guest address, the fault address within
  * the access */
-static bool ram_first(const NcVm *vm, const siginfo_t *info, const mcontext_t *mc, uint32_t insn,
+static bool ram_first(const NcVm *vm, const siginfo_t *info, const void *ucontext, uint32_t insn,
                       const Access *a, uint32_t *first)
 {
     uint64_t ea;
-    if (!access_ea(insn, a, mc, &ea)) {
+    if (!access_ea(insn, a, ucontext, &ea)) {
         return false;
     }
     const uint64_t fa = (uint64_t)(uintptr_t)info->si_addr;
@@ -368,11 +359,10 @@ static bool ram_first(const NcVm *vm, const siginfo_t *info, const mcontext_t *m
 bool nc_ram_access_span(const NcVm *vm, const siginfo_t *info, void *ucontext, uint32_t *lo,
                         uint32_t *hi, bool *store)
 {
-    const mcontext_t *mc = &((ucontext_t *)ucontext)->uc_mcontext;
     Access a;
     uint32_t first;
-    const uint32_t insn = *(const uint32_t *)(uintptr_t)mc->pc;
-    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, mc, insn, &a, &first)) {
+    const uint32_t insn = *(const uint32_t *)nc_sig_pc(ucontext);
+    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, ucontext, insn, &a, &first)) {
         return false;
     }
     const uint32_t n = a.count * a.bytes, p0 = nc_vm_phys(vm, first);
@@ -388,17 +378,17 @@ bool nc_ram_access_span(const NcVm *vm, const siginfo_t *info, void *ucontext, u
 bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
                     void (*stored)(uint32_t pa, uint32_t n))
 {
-    ucontext_t *uc = ucontext;
-    mcontext_t *mc = &uc->uc_mcontext;
+    const uintptr_t pc = nc_sig_pc(ucontext);
     Access a;
     uint32_t first;
-    const uint32_t insn = *(const uint32_t *)(uintptr_t)mc->pc;
-    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, mc, insn, &a, &first)) {
+    const uint32_t insn = *(const uint32_t *)pc;
+    if (!decode(insn, &a) || a.prefetch || !ram_first(vm, info, ucontext, insn, &a, &first)) {
         return false;
     }
-    struct fpsimd_context *fp = a.fp ? fpsimd(uc) : NULL;
+    const bool fp_ok = !a.fp || (nc_sig_vreg_ptr(ucontext, a.rt) &&
+                                 (a.count < 2 || nc_sig_vreg_ptr(ucontext, a.rt2)));
     const uint32_t n = a.count * a.bytes, pa = nc_vm_phys(vm, first);
-    if ((a.fp && !fp) || pa == UINT32_MAX || (pa & (NC_PAGE - 1)) + n > NC_PAGE ||
+    if (!fp_ok || pa == UINT32_MAX || (pa & (NC_PAGE - 1)) + n > NC_PAGE ||
         (uint64_t)pa + n > vm->ram_size) {
         return false;
     }
@@ -406,17 +396,18 @@ bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
         const unsigned rt = e ? a.rt2 : a.rt;
         const uint32_t at = pa + e * a.bytes;
         uint8_t *m = vm->phys + at;
+        __uint128_t *vreg = a.fp ? nc_sig_vreg_ptr(ucontext, rt) : NULL;
         if (a.bytes == 16) {
             if (a.store) {
                 stored(at, 16);
-                memcpy(m, &fp->vregs[rt], 16);
+                memcpy(m, vreg, 16);
             } else {
-                memcpy(&fp->vregs[rt], m, 16);
+                memcpy(vreg, m, 16);
             }
             continue;
         }
         if (a.store) {
-            const uint64_t v = a.fp ? (uint64_t)fp->vregs[rt] : rt == 31 ? 0 : mc->regs[rt];
+            const uint64_t v = a.fp ? (uint64_t)*vreg : rt == 31 ? 0 : nc_sig_reg(ucontext, rt);
             stored(at, a.bytes);
             memcpy(m, &v, a.bytes);     /* little-endian: the low bytes */
             continue;
@@ -424,21 +415,23 @@ bool nc_ram_emulate(NcVm *vm, const siginfo_t *info, void *ucontext,
         uint64_t v = 0;
         memcpy(&v, m, a.bytes);
         if (a.fp) {
-            fp->vregs[rt] = (__uint128_t)v; /* a scalar load clears the rest */
+            *vreg = (__uint128_t)v; /* a scalar load clears the rest */
         } else if (rt != 31) {
             uint64_t r = v;
             if (a.sign) {
                 const int64_t sv = sext(v, 8 * a.bytes);
                 r = a.to64 ? (uint64_t)sv : (uint32_t)sv;
             }
-            mc->regs[rt] = r;
+            nc_sig_set_reg(ucontext, rt, r);
         }
     }
     if (a.wb) {
-        uint64_t *rn = a.rn == 31 ? (uint64_t *)&mc->sp : (uint64_t *)&mc->regs[a.rn];
-        *rn += a.imm;
+        uint64_t *rn = nc_sig_base_ptr(ucontext, a.rn);
+        if (rn) {
+            *rn += a.imm;
+        }
     }
-    mc->pc += 4;
+    nc_sig_set_pc(ucontext, pc + 4);
     return true;
 }
 

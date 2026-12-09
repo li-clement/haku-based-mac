@@ -2,6 +2,7 @@
  * hakuX native core — kernel area, kernel calls and system ops.
  */
 #include "native/kernel/kernel.h"
+#include "native/compat/platform.h"
 #include "native/state/save.h"
 #include "native/dev/dev.h"
 #include "native/core/mmio.h"
@@ -919,7 +920,7 @@ static void *clock_thread(void *arg)
             host = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec + 100000000ull;
         }
         const struct timespec ts = {(time_t)(host / 1000000000ull), (long)(host % 1000000000ull)};
-        if (pthread_cond_timedwait(&g_clock_cv, &g_clock_mu, &ts) == 0 || paused) {
+        if (nc_cond_timedwait_mono(&g_clock_cv, &g_clock_mu, &ts) == 0 || paused) {
             continue; /* re-armed, or paused */
         }
         bool irq = false;
@@ -967,11 +968,7 @@ void nc_kernel_clock_arm(NcKernel *k)
     }
     pthread_mutex_lock(&g_clock_mu);
     if (!started) {         /* the first call starts it, due or not (its tick) */
-        pthread_condattr_t attr;
-        pthread_condattr_init(&attr);
-        pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-        pthread_cond_init(&g_clock_cv, &attr);
-        pthread_condattr_destroy(&attr);
+        nc_cond_init_monotonic(&g_clock_cv);
         g_clock_cpu = k->cpu;
         pthread_t t;
         pthread_create(&t, NULL, clock_thread, NULL);

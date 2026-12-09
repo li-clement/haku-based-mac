@@ -18,6 +18,7 @@
  * we ask again. The engine may be named (kai=HOST): looked up then.
  */
 #include "native/net/net.h"
+#include "native/compat/platform.h"
 #include "native/core/nc.h"
 
 #include <arpa/inet.h>
@@ -102,7 +103,7 @@ static bool kai_init(void)
         nc_log("hakuX-native-net", "kai: no engine address (kai=HOST)");
         return false;
     }
-    g_kai.fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    g_kai.fd = nc_socket_dgram_nonblock();
     if (g_kai.fd < 0) {
         nc_log("hakuX-native-net", "kai: socket: %s", strerror(errno));
         return false;

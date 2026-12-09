@@ -21,16 +21,17 @@
 #include <FEXCore/Utils/ArchHelpers/Arm64.h>
 #include <FEXCore/Utils/LogManager.h>
 
-#include <asm/sigcontext.h>
+#include "native/compat/sigctx.h"
+#include "hw/xbox/hle/prop.h"
+
 #include <cerrno>
 #include <cstring>
 #include <string>
 #include <sys/mman.h>
+#include <unistd.h>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
-#include "hw/xbox/hle/prop.h"
 #endif
-#include <ucontext.h>
 
 static_assert(NC_SYSOP_CPUID == static_cast<int>(FEXCore::Core::SystemOpKind::Cpuid));
 static_assert(NC_SYSOP_OTHER == static_cast<int>(FEXCore::Core::SystemOpKind::Other));
@@ -105,6 +106,10 @@ void MsgHandler(LogMan::DebugLevels Level, const char* Message) {
 void AssertHandler(const char* Message) {
   nc_log("hakuX-native-fex", "ASSERT %s", Message);
   abort();
+}
+
+static size_t HostPageSize() {
+  return static_cast<size_t>(sysconf(_SC_PAGESIZE));
 }
 
 uint64_t TscRatioQ32() {
@@ -354,13 +359,15 @@ extern "C" NcCpu* nc_cpu_create(const NcCpuConfig* cfg, uint32_t fs_base) {
   auto& S = cpu->Thread->CurrentFrame->State;
 
   // Call-ret stack with a guard page on each side, as FEX's front ends do.
+  // 护卫页必须按宿主页大小对齐（Apple Silicon macOS 为 16 KiB）
   constexpr size_t CRS = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE;
-  void* Map = mmap(nullptr, CRS + 2 * NC_PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (Map == MAP_FAILED || mprotect(static_cast<uint8_t*>(Map) + NC_PAGE, CRS, PROT_READ | PROT_WRITE) != 0) {
+  const size_t Guard = HostPageSize();
+  void* Map = mmap(nullptr, CRS + 2 * Guard, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (Map == MAP_FAILED || mprotect(static_cast<uint8_t*>(Map) + Guard, CRS, PROT_READ | PROT_WRITE) != 0) {
     nc_log("hakuX-native", "cpu: no call-ret stack (%s)", strerror(errno));
     return nullptr;
   }
-  cpu->Thread->CallRetStackBase = static_cast<uint8_t*>(Map) + NC_PAGE;
+  cpu->Thread->CallRetStackBase = static_cast<uint8_t*>(Map) + Guard;
   S.callret_sp = reinterpret_cast<uint64_t>(cpu->Thread->CallRetStackBase) + CRS / 4;
 
   // Flat 32-bit segments everywhere; selector 0x28 is FS at the KPCR. LDT mirrors the GDT.
@@ -448,7 +455,8 @@ extern "C" void nc_cpu_cycle_offset_add(NcCpu* cpu, uint64_t ticks) {
 
 extern "C" uint64_t nc_cpu_host_cycles(void) {
   uint64_t v;
-  asm volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
+  /* Apple ARM64 汇编器将 ';' 视为行注释符，必须使用换行分隔两条指令 */
+  asm volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v));
   return v;
 }
 
@@ -519,50 +527,41 @@ extern "C" bool nc_cpu_sample_pc(NcCpu* cpu, uintptr_t host_pc, uint32_t* eip) {
   return jit;
 }
 
-// A record of the host signal frame's extension area (fpsimd_context, esr_context).
-static const _aarch64_ctx* SigRecord(const ucontext_t* uc, uint32_t Magic) {
-  const auto* Area = reinterpret_cast<const uint8_t*>(uc->uc_mcontext.__reserved);
-  for (size_t Off = 0; Off + sizeof(_aarch64_ctx) <= sizeof(uc->uc_mcontext.__reserved);) {
-    const auto* Head = reinterpret_cast<const _aarch64_ctx*>(Area + Off);
-    if (Head->magic == Magic) {
-      return Head;
-    }
-    if (!Head->magic || !Head->size) {
-      break;
-    }
-    Off += Head->size;
-  }
-  return nullptr;
-}
-
 extern "C" bool nc_cpu_fault_is_write(const void* ucontext) {
-  const auto* Esr = reinterpret_cast<const esr_context*>(SigRecord(static_cast<const ucontext_t*>(ucontext), ESR_MAGIC));
-  return Esr && (Esr->esr >> 6) & 1; // ISS.WnR of a data abort
+  return nc_sig_is_write(ucontext);
 }
 
 // As FEX's front ends do before they deliver a guest signal: the guest PC from the
 // host PC, the statically allocated registers and the flags from the host context.
 extern "C" NcFrame* nc_cpu_fault_frame(NcCpu* cpu, void* ucontext) {
   auto* Thread = cpu ? cpu->Thread : nullptr;
-  auto* uc = static_cast<ucontext_t*>(ucontext);
-  if (!Thread || !cpu->CTX->IsAddressInCodeBuffer(Thread, uc->uc_mcontext.pc) || Thread->CurrentFrame->InSyscallInfo) {
+  const uintptr_t HostPC = nc_sig_pc(ucontext);
+  if (!Thread || !cpu->CTX->IsAddressInCodeBuffer(Thread, HostPC) || Thread->CurrentFrame->InSyscallInfo) {
     return nullptr;
   }
-  const auto* Fp = reinterpret_cast<const fpsimd_context*>(SigRecord(uc, FPSIMD_MAGIC));
-  if (!Fp) {
+  if (!nc_sig_cvreg_ptr(ucontext, 0)) {
     return nullptr;
   }
   const auto& Config = cpu->Sig.GetConfig();
   auto& S = Thread->CurrentFrame->State;
-  S.rip = cpu->CTX->RestoreRIPFromHostPC(Thread, uc->uc_mcontext.pc);
+  S.rip = cpu->CTX->RestoreRIPFromHostPC(Thread, HostPC);
   for (size_t i = 0; i < Config.SRAGPRCount; i++) {
-    S.gregs[i] = uc->uc_mcontext.regs[Config.SRAGPRMapping[i]];
+    S.gregs[i] = nc_sig_reg(ucontext, Config.SRAGPRMapping[i]);
   }
   for (size_t i = 0; i < Config.SRAFPRCount; i++) {
-    memcpy(&S.xmm.sse.data[i][0], &Fp->vregs[Config.SRAFPRMapping[i]], sizeof(__uint128_t));
+    const __uint128_t* VReg = nc_sig_cvreg_ptr(ucontext, Config.SRAFPRMapping[i]);
+    if (!VReg) {
+      return nullptr;
+    }
+    memcpy(&S.xmm.sse.data[i][0], VReg, sizeof(__uint128_t));
   }
-  const uint32_t EFlags = cpu->CTX->ReconstructCompactedEFLAGS(
-    Thread, true, reinterpret_cast<const uint64_t*>(uc->uc_mcontext.regs), uc->uc_mcontext.pstate);
+  // 统一构造完整 32 个通用寄存器数组（x0-x30 + sp），避免 Darwin __ss.__x 仅含 x0-x28 时越界访问
+  uint64_t HostGPRs[32] {};
+  for (unsigned i = 0; i < 31; i++) {
+    HostGPRs[i] = nc_sig_reg(ucontext, i);
+  }
+  HostGPRs[31] = nc_sig_sp(ucontext);
+  const uint32_t EFlags = cpu->CTX->ReconstructCompactedEFLAGS(Thread, true, HostGPRs, nc_sig_pstate(ucontext));
   cpu->CTX->SetFlagsFromCompactedEFLAGS(Thread, EFlags);
   return reinterpret_cast<NcFrame*>(Thread->CurrentFrame);
 }
@@ -570,10 +569,9 @@ extern "C" NcFrame* nc_cpu_fault_frame(NcCpu* cpu, void* ucontext) {
 // Back to the dispatcher's loop top on its own stack, which refills the registers
 // from the frame and runs from its EIP.
 extern "C" void nc_cpu_fault_resume(NcCpu* cpu, void* ucontext) {
-  auto& mc = static_cast<ucontext_t*>(ucontext)->uc_mcontext;
-  mc.pc = cpu->Sig.GetConfig().AbsoluteLoopTopAddressFillSRA;
-  mc.sp = cpu->Thread->CurrentFrame->ReturningStackLocation;
-  mc.regs[1] = 0; // ENTRY_FILL_SRA_SINGLE_INST_REG: a normal block
+  nc_sig_set_pc(ucontext, cpu->Sig.GetConfig().AbsoluteLoopTopAddressFillSRA);
+  nc_sig_set_sp(ucontext, cpu->Thread->CurrentFrame->ReturningStackLocation);
+  nc_sig_set_reg(ucontext, 1, 0); // ENTRY_FILL_SRA_SINGLE_INST_REG: a normal block
 }
 
 // As FEX's Linux front end does (SignalDelegator's SIGBUS handler): ARMv8.0-8.3
@@ -581,17 +579,25 @@ extern "C" void nc_cpu_fault_resume(NcCpu* cpu, void* ucontext) {
 // instructions don't. FEX emulates the access, or backpatches a load/store to a
 // plain one, and says how far the PC moves. TSO is off: plain accesses then.
 extern "C" bool nc_cpu_unaligned_fault(NcCpu* cpu, int code, void* ucontext) {
-  auto* uc = static_cast<ucontext_t*>(ucontext);
-  if (code != BUS_ADRALN || !cpu || !cpu->Thread || !cpu->CTX->IsAddressInCodeBuffer(cpu->Thread, uc->uc_mcontext.pc)) {
+  const uintptr_t HostPC = nc_sig_pc(ucontext);
+  if (code != BUS_ADRALN || !nc_sig_is_alignment_fault(ucontext) || !cpu || !cpu->Thread ||
+      !cpu->CTX->IsAddressInCodeBuffer(cpu->Thread, HostPC)) {
     return false;
   }
+  uint64_t GPRs[32] {};
+  for (unsigned i = 0; i < 31; i++) {
+    GPRs[i] = nc_sig_reg(ucontext, i);
+  }
+  GPRs[31] = nc_sig_sp(ucontext);
   const auto Moved = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(
-    cpu->Thread, FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::NonAtomic, uc->uc_mcontext.pc,
-    reinterpret_cast<uint64_t*>(uc->uc_mcontext.regs));
+    cpu->Thread, FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::NonAtomic, HostPC, GPRs);
   if (!Moved) {
     return false;
   }
-  uc->uc_mcontext.pc += *Moved;
+  for (unsigned i = 0; i < 31; i++) {
+    nc_sig_set_reg(ucontext, i, GPRs[i]);
+  }
+  nc_sig_set_pc(ucontext, HostPC + *Moved);
   return true;
 }
 
@@ -600,11 +606,12 @@ extern "C" bool nc_cpu_callret_fault(NcCpu* cpu, uintptr_t fault_addr, void* uco
     return false;
   }
   constexpr size_t CRS = FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE;
+  const size_t Guard = HostPageSize();
   const uintptr_t Base = reinterpret_cast<uintptr_t>(cpu->Thread->CallRetStackBase);
-  if (fault_addr < Base - NC_PAGE || fault_addr >= Base + CRS + NC_PAGE) {
+  if (fault_addr < Base - Guard || fault_addr >= Base + CRS + Guard) {
     return false;
   }
   // REG_CALLRET_SP (x25) back to the default location, leaving room both ways.
-  static_cast<ucontext_t*>(ucontext)->uc_mcontext.regs[25] = Base + CRS / 4;
+  nc_sig_set_reg(ucontext, 25, Base + CRS / 4);
   return true;
 }

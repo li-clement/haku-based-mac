@@ -4,6 +4,7 @@
  * device but is not pending for the CPU and doesn't wake an idle wait.
  */
 #include "native/core/irq.h"
+#include "native/compat/platform.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -85,7 +86,7 @@ uint64_t nc_irq_rise_cpu_ns(unsigned line)
  * time runnable but not running (schedstat's run delay) at each rise, so a
  * late line tells a thread waiting for a host CPU from one blocked or
  * sleeping. */
-static int g_cpu_tid;
+static uint64_t g_cpu_tid;
 static uint64_t g_up_delay_ns[NC_IRQ_LINES];
 
 static bool sched_on(void)
@@ -100,12 +101,13 @@ static bool sched_on(void)
 
 uint64_t nc_irq_delay_ns(void)
 {
-    const int tid = __atomic_load_n(&g_cpu_tid, __ATOMIC_ACQUIRE);
+#ifdef __linux__
+    const uint64_t tid = __atomic_load_n(&g_cpu_tid, __ATOMIC_ACQUIRE);
     if (!tid || !sched_on()) {
         return 0;
     }
     char path[64], buf[96];
-    snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
+    snprintf(path, sizeof(path), "/proc/self/task/%llu/schedstat", (unsigned long long)tid);
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return 0;
@@ -118,6 +120,10 @@ uint64_t nc_irq_delay_ns(void)
     }
     buf[n] = 0;
     return sscanf(buf, "%llu %llu", &run, &delay) == 2 ? delay : 0;
+#else
+    (void)sched_on;
+    return 0;
+#endif
 }
 
 uint64_t nc_irq_rise_delay_ns(unsigned line)
@@ -138,21 +144,19 @@ static pthread_cond_t g_pause_cv;
 
 static void init_cv(void)
 {
-    pthread_condattr_t attr;
-    pthread_condattr_init(&attr);
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    pthread_cond_init(&g_cv, &attr);
-    pthread_cond_init(&g_pause_cv, &attr);
-    pthread_condattr_destroy(&attr);
+    nc_cond_init_monotonic(&g_cv);
+    nc_cond_init_monotonic(&g_pause_cv);
 }
 
 void nc_irq_attach(NcCpu *cpu)
 {
     pthread_once(&g_once, init_cv);
+#ifndef __APPLE__
     if (pthread_getcpuclockid(pthread_self(), &g_cpu_clock) == 0) {  /* the guest CPU's thread */
         __atomic_store_n(&g_have_cpu_clock, true, __ATOMIC_RELEASE);
     }
-    __atomic_store_n(&g_cpu_tid, (int)gettid(), __ATOMIC_RELEASE);
+#endif
+    __atomic_store_n(&g_cpu_tid, nc_tid(), __ATOMIC_RELEASE);
     __atomic_store_n(&g_cpu, cpu, __ATOMIC_RELEASE);
     if (nc_irq_lines()) {
         nc_cpu_request_interrupt(cpu);
@@ -161,8 +165,8 @@ void nc_irq_attach(NcCpu *cpu)
 
 bool nc_irq_cpu_thread(void)
 {
-    const int tid = __atomic_load_n(&g_cpu_tid, __ATOMIC_ACQUIRE);
-    return tid && tid == (int)gettid();
+    const uint64_t tid = __atomic_load_n(&g_cpu_tid, __ATOMIC_ACQUIRE);
+    return tid && tid == nc_tid();
 }
 
 volatile int g_nc_idle_waiting;
@@ -347,7 +351,7 @@ bool nc_pause_quiesce(uint64_t timeout_ns, const char **who)
             pthread_mutex_unlock(&g_mu);
             return true;
         }
-        if (pthread_cond_timedwait(&g_pause_cv, &g_mu, &ts) != 0) {
+        if (nc_cond_timedwait_mono(&g_pause_cv, &g_mu, &ts) != 0) {
             *who = g_pt[missing].name;
             pthread_mutex_unlock(&g_mu);
             return false;
@@ -441,7 +445,7 @@ uint32_t nc_irq_idle_wait(uint64_t deadline_ns, uint64_t max_ns)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);    /* against wake_idle's */
     pthread_mutex_lock(&g_mu);
     while (!nc_irq_lines() && !__atomic_load_n(&g_work, __ATOMIC_ACQUIRE)) {
-        if (pthread_cond_timedwait(&g_cv, &g_mu, &ts) != 0) {
+        if (nc_cond_timedwait_mono(&g_cv, &g_mu, &ts) != 0) {
             break;
         }
     }

@@ -26,6 +26,7 @@
  * level 3. Written from the register map, without the LLE device.
  */
 #include "native/dev/dev.h"
+#include "native/compat/platform.h"
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/pb/pbmode.h"
@@ -36,7 +37,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include "hw/xbox/hle/prop.h"
 #include <time.h>
 
@@ -339,19 +342,15 @@ static void *ptimer_thread(void *arg)
         const uint64_t cap = now_ns() + ALARM_POLL_NS;
         until = until < cap ? until : cap;
         const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
-        pthread_cond_timedwait(&g_alarm.cv, &g_alarm.mu, &ts);
+        nc_cond_timedwait_mono(&g_alarm.cv, &g_alarm.mu, &ts);
     }
     return NULL;
 }
 
 static void ptimer_start(void)
 {
-    pthread_condattr_t ca;
-    pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
     pthread_cond_destroy(&g_alarm.cv);
-    pthread_cond_init(&g_alarm.cv, &ca);
-    pthread_condattr_destroy(&ca);
+    nc_cond_init_monotonic(&g_alarm.cv);
     pthread_t t;
     pthread_create(&t, NULL, ptimer_thread, NULL);
     pthread_detach(t);
@@ -731,12 +730,12 @@ static uint64_t wait_vblank(uint64_t next, uint64_t last)
             }
             const uint64_t until = next < t + EARLY_POLL_NS ? next : t + EARLY_POLL_NS;
             const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
-            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+            nc_sleep_until_mono(&ts);
         }
         return next;
     }
     const struct timespec ts = {(time_t)(next / 1000000000ull), (long)(next % 1000000000ull)};
-    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) != 0) {
+    while (nc_sleep_until_mono(&ts) != 0) {
     }
     return next;
 }

@@ -6,7 +6,12 @@
 
 __attribute__((naked, returns_twice)) int nc_setjmp(nc_jmp_buf env)
 {
+#ifdef __APPLE__
+    /* macOS Darwin ARM64 ABI 保留 x18 供平台使用，仅保存 x19-x30 */
+    __asm__ volatile("str x19, [x0, #0x08]\n"
+#else
     __asm__ volatile("stp x18, x19, [x0, #0x00]\n"
+#endif
                      "stp x20, x21, [x0, #0x10]\n"
                      "stp x22, x23, [x0, #0x20]\n"
                      "stp x24, x25, [x0, #0x30]\n"
@@ -24,7 +29,12 @@ __attribute__((naked, returns_twice)) int nc_setjmp(nc_jmp_buf env)
 
 __attribute__((naked, noreturn)) void nc_longjmp(nc_jmp_buf env, int val)
 {
+#ifdef __APPLE__
+    /* macOS Darwin ARM64 ABI 禁止改动平台保留寄存器 x18 */
+    __asm__ volatile("ldr x19, [x0, #0x08]\n"
+#else
     __asm__ volatile("ldp x18, x19, [x0, #0x00]\n"
+#endif
                      "ldp x20, x21, [x0, #0x10]\n"
                      "ldp x22, x23, [x0, #0x20]\n"
                      "ldp x24, x25, [x0, #0x30]\n"

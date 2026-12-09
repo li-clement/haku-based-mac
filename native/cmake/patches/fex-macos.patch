@@ -1,0 +1,1635 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f486fe2..7ba6dd8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -61,9 +61,9 @@ if (NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+   message(FATAL_ERROR "Unsupported pointer size ${CMAKE_SIZEOF_VOID_P}."
+     " FEX only supports 64-bit (8-byte pointer) systems."
+     " If you believe this is in error, file an issue.")
+-elseif (NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android"))
++elseif (NOT (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android"))
+   message(FATAL_ERROR "Unsupported system type ${CMAKE_SYSTEM_NAME}."
+-    " FEX only supports Linux, Android and Windows."
++    " FEX only supports Linux, Android, Darwin and Windows."
+     " If you believe this is in error, file an issue.")
+ endif()
+ 
+@@ -503,7 +503,7 @@ if (NOT TUNE_ARCH STREQUAL "generic")
+   else()
+     message(FATAL_ERROR "Trying to compile arch type '${TUNE_ARCH_STRING}' but the compiler doesn't support this")
+   endif()
+-elseif(ARCHITECTURE_arm64)
++elseif(ARCHITECTURE_arm64 AND NOT APPLE)
+   # Need to always append crc
+   check_cxx_compiler_flag("-march=armv8-a+crc" COMPILER_SUPPORTS_ARCH_TYPE)
+   list(APPEND FEX_TUNE_COMPILE_FLAGS "-march=armv8-a+crc")
+@@ -631,7 +631,7 @@ add_subdirectory(FEXHeaderUtils/)
+ add_subdirectory(CodeEmitter/)
+ add_subdirectory(FEXCore/)
+ 
+-if (ARCHITECTURE_arm64 AND NOT MINGW AND NOT BUILD_STEAM_SUPPORT)
++if (ARCHITECTURE_arm64 AND NOT MINGW AND NOT APPLE AND NOT BUILD_STEAM_SUPPORT)
+   # Binfmt_misc files must be installed prior to Source/ installs
+   add_subdirectory(Data/binfmts/)
+ endif()
+diff --git a/Data/CMake/LinkerGC.cmake b/Data/CMake/LinkerGC.cmake
+index d7b2fac..c7377b1 100644
+--- a/Data/CMake/LinkerGC.cmake
++++ b/Data/CMake/LinkerGC.cmake
+@@ -7,9 +7,14 @@
+ 
+ macro(LinkerGC target)
+   if (CMAKE_BUILD_TYPE MATCHES "RELEASE")
+-    target_link_options(${target} PRIVATE
+-      "LINKER:--gc-sections"
+-      "LINKER:--strip-all"
+-      "LINKER:--as-needed")
++    if (APPLE)
++      target_link_options(${target} PRIVATE
++        "LINKER:-dead_strip")
++    else()
++      target_link_options(${target} PRIVATE
++        "LINKER:--gc-sections"
++        "LINKER:--strip-all"
++        "LINKER:--as-needed")
++    endif()
+   endif()
+ endmacro()
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index dd8e4aa..7e15f87 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -10,7 +10,7 @@ set(FEXCORE_BASE_SRCS
+   Utils/SpinWaitLock.cpp
+   Utils/WildcardMatcher.cpp)
+ 
+-if (NOT MINGW)
++if (NOT MINGW AND NOT APPLE)
+   list(APPEND FEXCORE_BASE_SRCS
+     Utils/Allocator/64BitAllocator.cpp)
+ endif()
+@@ -119,9 +119,9 @@ if (ENABLE_ZYDIS)
+   list(APPEND LIBS Zydis::Zydis)
+ endif()
+ 
+-if (NOT MINGW)
++if (NOT MINGW AND NOT APPLE)
+   list(APPEND LIBS dl)
+-else()
++elseif (MINGW)
+   list(APPEND LIBS synchronization)
+   if (ARCHITECTURE_arm64ec)
+     list(APPEND LIBS mincore)
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index fca388b..815648c 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -73,6 +73,23 @@ namespace x64 {
+     ARMEmitter::Reg::r8, ARMEmitter::Reg::r16, ARMEmitter::Reg::r17,
+   };
+ 
++#ifdef __APPLE__
++  // Darwin ARM64 保留 x18 为平台寄存器，不可纳入 RA 或 preserve_all 动态寄存器集合
++  constexpr std::array<ARMEmitter::Register, 6> RA = {
++    // All these callee saved
++    ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23,
++    ARMEmitter::Reg::r24, ARMEmitter::Reg::r30,
++  };
++
++  constexpr unsigned RAPairs = 4;
++
++  // Dynamic GPRs
++  constexpr std::array<ARMEmitter::Register, 1> PreserveAll_Dynamic = {
++    ARMEmitter::Reg::r30,
++  };
++
++  constexpr std::array<ARMEmitter::Register, 1> NotPreserved_Dynamic = PreserveAll_Dynamic;
++#else
+   constexpr std::array<ARMEmitter::Register, 7> RA = {
+     // All these callee saved
+     ARMEmitter::Reg::r20, ARMEmitter::Reg::r21, ARMEmitter::Reg::r22, ARMEmitter::Reg::r23,
+@@ -88,6 +105,7 @@ namespace x64 {
+   };
+ 
+   constexpr std::array<ARMEmitter::Register, 2> NotPreserved_Dynamic = PreserveAll_Dynamic;
++#endif
+ 
+   // All are caller saved
+   constexpr std::array<ARMEmitter::VRegister, 16> SRAFPR = {
+diff --git a/FEXCore/Source/Interface/Core/CodeCache.cpp b/FEXCore/Source/Interface/Core/CodeCache.cpp
+index 4cc97f0..cb65ced 100644
+--- a/FEXCore/Source/Interface/Core/CodeCache.cpp
++++ b/FEXCore/Source/Interface/Core/CodeCache.cpp
+@@ -256,7 +256,9 @@ void CodeMapWriter::AppendData(std::span<const std::byte> Data) {
+     }
+     if (!IsResponsibleForFlush) {
+       // Wait for the buffer to be flushed on the responsible thread
+-      Utils::SpinWaitLock::WaitPred<std::less_equal<>, size_t>(reinterpret_cast<size_t*>(&BufferOffset), Buffer.size());
++      // macOS 上 size_t 为 unsigned long 而 uint64_t 为 unsigned long long，统一传 uint64_t* 以匹配 SpinWaitLock 重载
++      static_assert(sizeof(size_t) == sizeof(uint64_t));
++      Utils::SpinWaitLock::WaitPred<std::less_equal<>, uint64_t>(reinterpret_cast<uint64_t*>(&BufferOffset), Buffer.size());
+     }
+     AppendData(Data);
+     return;
+@@ -699,7 +701,15 @@ CodeCache::LoadCache(std::span<std::byte> CacheFile, const ExecutableFileInfo& F
+   Cursor = reinterpret_cast<std::byte*>(AlignUp(reinterpret_cast<uintptr_t>(Cursor), Utils::FEX_PAGE_SIZE));
+   auto CodeDataInFile = std::span {Cursor, header.CodeBufferSize};
+ 
+-#ifndef _WIN32
++#if defined(__APPLE__)
++  // macOS 上使用 MAP_JIT 分配可执行缓冲区，不使用 Linux mremap 懒加载
++  void* CodeBufferAllocation = Allocator::VirtualAlloc(header.CodeBufferSize, true);
++  if (CodeBufferAllocation == MAP_FAILED || !CodeBufferAllocation) {
++    LogMan::Msg::EFmt("Failed to allocate target memory for code cache");
++    return nullptr;
++  }
++  auto CodeBuffer = std::span {static_cast<std::byte*>(CodeBufferAllocation), header.CodeBufferSize};
++#elif !defined(_WIN32)
+   // Allocate target memory for post-relocation code. This is PROT_NONE until
+   // the first execution, so that contents can be lazily populated in a
+   // frontend-provided segfault handler.
+@@ -943,7 +953,18 @@ void CodeCache::FinalizeCodePages(MappedCodeCacheFile& Code, std::span<std::byte
+ 
+   FEXCORE_PROFILE_SCOPED("FinalizeCodePages");
+ 
+-#ifndef _WIN32
++#if defined(__APPLE__)
++  // macOS 上无 mremap：在 ScopedJITWrite 保护下直接拷入并应用重定位，随后清 ICache
++  {
++    Allocator::ScopedJITWrite JITWrite;
++    memcpy(Code.CodeBuffer.data() + StartOffset, Code.CodeBufferInFile.data() + StartOffset, Size);
++    for (size_t i = StartPage; i < EndPage; ++i) {
++      auto PageRelocations = SpanPageRelocations(Code, i);
++      (void)ApplyCodeRelocations(Code.GuestBase, Code.CodeBuffer, PageRelocations, false);
++      Code.LoadedPages[i] = true;
++    }
++  }
++#elif !defined(_WIN32)
+   // Atomicity is critical when making the finalized code data visible.
+   // We ensure this by remapping a temporary buffer onto the PROT_NONE
+   // placeholder page in CodeBuffer. Some constraints to keep in mind are:
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 009ebf3..6a3fc61 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -13,6 +13,7 @@
+ #include <FEXCore/Core/X86Enums.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include <FEXCore/HLE/SyscallHandler.h>
++#include <FEXCore/Utils/AllocatorHooks.h>
+ #include <FEXCore/Utils/Event.h>
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/MathUtils.h>
+@@ -52,8 +53,11 @@ Dispatcher::~Dispatcher() {
+ }
+ 
+ void Dispatcher::EmitDispatcher() {
+-  // Don't modify TMP3 since it contains our RIP once the block doesn't exist
+-  auto RipReg = TMP3;
++  // 写入 Dispatcher 机器码前关闭写保护，离开局部块恢复 RX 态后再清 ICache
++  {
++    FEXCore::Allocator::ScopedJITWrite JITWrite;
++    // Don't modify TMP3 since it contains our RIP once the block doesn't exist
++    auto RipReg = TMP3;
+ #ifdef VIXL_DISASSEMBLER
+   const auto DisasmBegin = GetCursorAddress<const vixl::aarch64::Instruction*>();
+ #endif
+@@ -681,6 +685,7 @@ void Dispatcher::EmitDispatcher() {
+ 
+   FEXCore::Utils::MemberFunctionToPointerCast PMFCompileSingleStep(&FEXCore::Context::ContextImpl::CompileSingleStep);
+   dc64(PMFCompileSingleStep.GetConvertedPointer());
++  }
+ 
+   Start = reinterpret_cast<uint64_t>(DispatchPtr);
+   End = GetCursorAddress<uint64_t>();
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 9df667e..b13bd80 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -5,6 +5,7 @@
+ #include "Interface/Core/Interpreter/InterpreterOps.h"
+ 
+ #include <FEXCore/Config/Config.h>
++#include <FEXCore/Utils/AllocatorHooks.h>
+ #include <FEXCore/fextl/memory.h>
+ 
+ #include <array>
+@@ -47,10 +48,14 @@ public:
+   void ExecuteJITCallback(FEXCore::Core::CpuStateFrame* Frame, uint64_t RIP);
+ #else
+   void ExecuteDispatch(FEXCore::Core::CpuStateFrame* Frame) {
++    // 确保当前线程在跳入 MAP_JIT 分发器前处于可执行态
++    FEXCore::Allocator::EnsureJITExecutable();
+     DispatchPtr(Frame, false);
+   }
+ 
+   void ExecuteJITCallback(FEXCore::Core::CpuStateFrame* Frame, uint64_t RIP) {
++    // 确保当前线程在跳入 MAP_JIT 回调前处于可执行态
++    FEXCore::Allocator::EnsureJITExecutable();
+     CallbackPtr(Frame, RIP);
+   }
+ #endif
+diff --git a/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h b/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h
+index 5c0e656..37a2095 100644
+--- a/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h
++++ b/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/F80Fallbacks.h
+@@ -369,9 +369,11 @@ struct OpHandlers<IR::OP_F64SINCOS> {
+   FEXCORE_PRESERVE_ALL_ATTR static VectorScalarF64Pair handle(double src, FEXCore::Core::CpuStateFrame* Frame) {
+     FEXCORE_PROFILE_INSTANT_INCREMENT(Frame->Thread, AccumulatedFloatFallbackCount, 1);
+     double sin, cos;
+-#ifdef _WIN32
++#if defined(_WIN32)
+     sin = ::sin(src);
+     cos = ::cos(src);
++#elif defined(__APPLE__)
++    __sincos(src, &sin, &cos);
+ #else
+     sincos(src, &sin, &cos);
+ #endif
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index d2f5849..38679d4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -25,6 +25,7 @@ $end_info$
+ #include <FEXCore/Core/X86Enums.h>
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include <FEXCore/Utils/Allocator.h>
++#include <FEXCore/Utils/AllocatorHooks.h>
+ #include <FEXCore/Utils/CompilerDefs.h>
+ #include <FEXCore/Utils/EnumUtils.h>
+ #include <FEXCore/Utils/LogManager.h>
+@@ -546,7 +547,11 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
+     BranchEmit.b(BranchOffset);
+   }
+ 
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++  // 写入 MAP_JIT 代码页前开启写权限，出作用域恢复 RX 后再清指令缓存
++  {
++    FEXCore::Allocator::ScopedJITWrite JITWrite;
++    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++  }
+   ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
+ }
+ 
+@@ -557,7 +562,10 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+   // Restore branch +2 instructions to jump to the linker block
+   BranchEmit.b(0x2);
+ 
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(BranchInst, std::memory_order::relaxed);
++  {
++    FEXCore::Allocator::ScopedJITWrite JITWrite;
++    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(BranchInst, std::memory_order::relaxed);
++  }
+   ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
+ 
+   // No need to reset HostCode here as the exit linker pointer is stored separately, and if the block is relinked it will be updated.
+@@ -624,20 +632,31 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+         GuestRip, Record, [](FEXCore::Context::ExitFunctionLinkData* Record) { DirectBlockDelinker(Record, false); }, lk);
+     }
+ 
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++    {
++      FEXCore::Allocator::ScopedJITWrite JITWrite;
++      std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++    }
+     ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
+   } else {
+-    // This case is common between calls and jumps as the thunk callsite can be left untouched.
+-    std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::seq_cst);
++    {
++      FEXCore::Allocator::ScopedJITWrite JITWrite;
++      // This case is common between calls and jumps as the thunk callsite can be left untouched.
++      std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::seq_cst);
+ #ifdef ARCHITECTURE_arm64
+-    // Make memory write visible to other threads reading the same location
+-    asm volatile("dc cvau, %0; dsb ish" : : "r"(Record->HostCode) :);
++#ifdef __APPLE__
++      // Darwin 用户态不直接执行 dc cvau；恢复 RX 后随后的 ClearICache 会统一完成缓存同步
++      asm volatile("dsb ish" ::: "memory");
++#else
++      // Make memory write visible to other threads reading the same location
++      asm volatile("dc cvau, %0; dsb ish" : : "r"(Record->HostCode) :);
++#endif
+ #endif
+ 
+-    uint32_t LdrInst = 0;
+-    ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
+-    LdrEmit.ldr(TMP1, reinterpret_cast<uint64_t>(&Record->HostCode) - JumpThunkStartAddress);
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(LdrInst, std::memory_order::relaxed);
++      uint32_t LdrInst = 0;
++      ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
++      LdrEmit.ldr(TMP1, reinterpret_cast<uint64_t>(&Record->HostCode) - JumpThunkStartAddress);
++      std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(LdrInst, std::memory_order::relaxed);
++    }
+     ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
+ 
+     Thread->LookupCache->AddBlockLink(GuestRip, Record, IndirectBlockDelinker, lk);
+@@ -915,13 +934,14 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+ 
+   // Fairly excessive buffer range to make sure we don't overflow
+   // One page baseline, plus SSANodeMultipler bytes, plus another page for guard page.
+-  const uint32_t DesiredBufferRange = AlignUp(FEXCore::Utils::FEX_PAGE_SIZE * 2 + SSACount * SSANodeMultiplier, FEXCore::Utils::FEX_PAGE_SIZE);
++  // 按宿主页粒度对齐，保证 Darwin 16 KiB 页上的护卫页对齐合法
++  const uint32_t DesiredBufferRange = AlignUp(FEXCore::Utils::FEX_HOST_PAGE_SIZE * 2 + SSACount * SSANodeMultiplier, FEXCore::Utils::FEX_HOST_PAGE_SIZE);
+ 
+   // JIT output is first written to a temporary buffer and later relocated to the CodeBuffer.
+   // This minimizes lock contention of CodeBufferWriteMutex.
+   auto TempCodeBufferInfo = TempCodeBufferAllocator.ReownOrClaimBufferWithSize(DesiredBufferRange);
+   auto TempCodeBuffer = TempCodeBufferInfo.Ptr;
+-  const uint32_t UsableBufferRange = TempCodeBufferInfo.Size - FEXCore::Utils::FEX_PAGE_SIZE;
++  const uint32_t UsableBufferRange = TempCodeBufferInfo.Size - FEXCore::Utils::FEX_HOST_PAGE_SIZE;
+ 
+   SetBuffer(TempCodeBuffer, UsableBufferRange);
+ 
+@@ -1161,7 +1181,11 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+     CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();
+ 
+     // Copy over CodeBuffer contents
+-    memcpy(AllocatedInfo.BufferAllocationOffset, TempCodeBuffer, CodeData.Size);
++    // 向 MAP_JIT 目标代码缓冲区拷贝前关闭写保护，出作用域恢复后再清 ICache
++    {
++      FEXCore::Allocator::ScopedJITWrite JITWrite;
++      memcpy(AllocatedInfo.BufferAllocationOffset, TempCodeBuffer, CodeData.Size);
++    }
+   }
+ 
+   TempCodeBufferAllocator.DelayedDisownBuffer();
+@@ -1206,7 +1230,10 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+   auto AllocatedInfo = AllocateCodeBufferInSharedCache(HostBytes.size());
+ 
+   uint8_t* Dest = AllocatedInfo.BufferAllocationOffset;
+-  memcpy(Dest, HostBytes.data(), HostBytes.size());
++  {
++    FEXCore::Allocator::ScopedJITWrite JITWrite;
++    memcpy(Dest, HostBytes.data(), HostBytes.size());
++  }
+   ClearICache(Dest, HostBytes.size());
+ 
+   CPUBackend::CompiledCode Result;
+diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+index 6e8df95..2c9d1fc 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
+@@ -5,7 +5,7 @@ tags: backend|arm64
+ $end_info$
+ */
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <syscall.h>
+ #endif
+ 
+@@ -239,6 +239,9 @@ DEF_OP(ProcessorID) {
+     // If on Windows and TPIDRRO isn't supported (like in wine), then this is a programming error.
+     ERROR_AND_DIE_FMT("Unsupported");
+   }
++#elif defined(__APPLE__)
++  // macOS 上无法通过 svc #0 执行 Linux SYS_getcpu，直接返回固定 CPU 编号 0
++  movz(ARMEmitter::Size::i64Bit, GetReg(Node), 0);
+ #else
+   // We always need to spill x8 since we can't know if it is live at this SSA location
+   uint32_t SpillMask = 1U << 8;
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index 22f83a1..7cc39b0 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -7,7 +7,7 @@
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/MathUtils.h>
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <FEXCore/Utils/PrctlUtils.h>
+ #endif
+ 
+@@ -24,12 +24,15 @@ CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
+   Ptr = static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(Size, true));
+   LOGMAN_THROW_A_FMT(!!Ptr, "Couldn't allocate code buffer");
+ 
++#ifndef __APPLE__
++  // macOS 上对 MAP_JIT 区域子页调用 mprotect(PROT_NONE) 会返回 EACCES；CodeBuffer 分配本身已严格做边界检查
+   // Protect the last page of the allocated buffer to trigger SIGSEGV on write access
+   uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_PAGE_SIZE);
+   if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE,
+                                           FEXCore::Allocator::ProtectOptions::None)) {
+     LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+   }
++#endif
+ 
+   if (ShouldBeNamed) {
+     FEXCore::Allocator::VirtualName("FEXMemJIT", Ptr, Size);
+@@ -60,7 +63,7 @@ SharedCodeBufferManager::SharedCodeBufferManager() {
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size) {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+   // MDWE (Memory-Deny-Write-Execute) is a new Linux 6.3 feature.
+   // It's equivalent to systemd's `MemoryDenyWriteExecute` but implemented entirely in the kernel.
+   //
+diff --git a/FEXCore/Source/Utils/Allocator.cpp b/FEXCore/Source/Utils/Allocator.cpp
+index 18495ce..9d446e2 100644
+--- a/FEXCore/Source/Utils/Allocator.cpp
++++ b/FEXCore/Source/Utils/Allocator.cpp
+@@ -21,9 +21,12 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <fcntl.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <sys/mman.h>
+ #include <sys/user.h>
++#elif defined(__APPLE__)
++#include <pthread.h>
++#include <sys/mman.h>
+ #endif
+ 
+ namespace fextl::pmr {
+@@ -34,7 +37,7 @@ std::pmr::memory_resource* get_default_resource() {
+ } // namespace fextl::pmr
+ 
+ namespace FEXCore::Allocator {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ MMAP_Hook mmap {::mmap};
+ MUNMAP_Hook munmap {::munmap};
+ 
+@@ -314,6 +317,68 @@ void UnlockAfterFork(FEXCore::Core::InternalThreadState* Thread, bool Child) {
+     Alloc64->UnlockAfterFork(Thread, Child);
+   }
+ }
++#elif defined(__APPLE__)
++
++// macOS Apple Silicon 下采用全局导出的 thread-local 写保护计数，避免跨翻译单元副本分裂
++static thread_local uint32_t g_jit_write_depth = 0;
++
++void BeginJITWrite() {
++  if (pthread_jit_write_protect_supported_np() && g_jit_write_depth++ == 0) {
++    pthread_jit_write_protect_np(0);
++  }
++}
++
++void EndJITWrite() {
++  if (pthread_jit_write_protect_supported_np() && g_jit_write_depth > 0 && --g_jit_write_depth == 0) {
++    pthread_jit_write_protect_np(1);
++  }
++}
++
++void EnsureJITExecutable() {
++  if (pthread_jit_write_protect_supported_np() && g_jit_write_depth == 0) {
++    pthread_jit_write_protect_np(1);
++  }
++}
++
++MMAP_Hook mmap {::mmap};
++MUNMAP_Hook munmap {::munmap};
++
++void VirtualName(const char*, void*, size_t) {}
++
++void SetupHooks(size_t PageSize) {
++  InitializeAllocator(PageSize);
++}
++
++void ClearHooks() {
++  SetupAllocatorHooks(::mmap, ::munmap);
++  FEXCore::Allocator::mmap = ::mmap;
++  FEXCore::Allocator::munmap = ::munmap;
++}
++
++FEX_DEFAULT_VISIBILITY size_t GetHostVABits() {
++  return 47;
++}
++
++fextl::vector<MemoryRegion> CollectMemoryGaps(uintptr_t, uintptr_t, int) {
++  return {};
++}
++
++fextl::vector<MemoryRegion> StealMemoryRegion(uintptr_t, uintptr_t) {
++  return {};
++}
++
++fextl::vector<MemoryRegion> Setup48BitAllocatorIfExists(size_t) {
++  return {};
++}
++
++void ReclaimMemoryRegion(const fextl::vector<MemoryRegion>& Regions) {
++  for (const auto& Region : Regions) {
++    ::munmap(Region.Ptr, Region.Size);
++  }
++}
++
++void LockBeforeFork(FEXCore::Core::InternalThreadState*) {}
++void UnlockAfterFork(FEXCore::Core::InternalThreadState*, bool) {}
+ #else
+ 
+ void VirtualNameNOP(const char*, const void*, size_t) {}
+diff --git a/FEXCore/Source/Utils/AllocatorHooks.cpp b/FEXCore/Source/Utils/AllocatorHooks.cpp
+index e85f09a..98b71e0 100644
+--- a/FEXCore/Source/Utils/AllocatorHooks.cpp
++++ b/FEXCore/Source/Utils/AllocatorHooks.cpp
+@@ -4,7 +4,9 @@
+ #ifdef ENABLE_FEX_ALLOCATOR
+ #include <rpmalloc/rpmalloc.h>
+ #ifndef _WIN32
++#ifndef __APPLE__
+ #include <sys/prctl.h>
++#endif
+ #include <sys/mman.h>
+ #else
+ #define NTDDI_VERSION 0x0A000005
+@@ -12,8 +14,13 @@
+ #endif
+ #endif
+ 
++#include <cerrno>
+ #include <cstdint>
++#ifdef __APPLE__
++#include <malloc/malloc.h>
++#else
+ #include <malloc.h>
++#endif
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -37,7 +44,7 @@ mmap_hook_type fex_mmap_hook = ::mmap;
+ munmap_hook_type fex_munmap_hook = ::munmap;
+ 
+ static inline void LocalVirtualName(const char* Name, const void* Ptr, size_t Size) {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+   static bool Supports {true};
+   if (Supports) {
+     auto Result = prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, Ptr, Size, Name);
+@@ -46,6 +53,10 @@ static inline void LocalVirtualName(const char* Name, const void* Ptr, size_t Si
+       Supports = false;
+     }
+   }
++#else
++  (void)Name;
++  (void)Ptr;
++  (void)Size;
+ #endif
+ }
+ #endif
+@@ -118,6 +129,7 @@ static void* FEX_rp_mmap(size_t size, size_t alignment, size_t* offset, size_t*
+   if (ptr == MAP_FAILED) {
+     ptr = nullptr;
+   } else {
++#ifndef __APPLE__
+ #ifndef PR_SET_VMA
+ #define PR_SET_VMA 0x53564d41
+ #endif
+@@ -129,6 +141,7 @@ static void* FEX_rp_mmap(size_t size, size_t alignment, size_t* offset, size_t*
+ 
+     // Disable HUGEPAGE on allocation from rpmalloc.
+     madvise(ptr, map_size, MADV_NOHUGEPAGE);
++#endif
+   }
+ 
+   if (ptr == nullptr) {
+@@ -157,9 +170,19 @@ static void FEX_rp_memory_decommit(void* address, size_t size) {
+     return;
+   }
+ 
++#ifdef __APPLE__
++  // macOS 下使用 MADV_FREE_REUSABLE 回收物理页，忽略 EAGAIN
++  int ret;
++  while ((ret = madvise(address, size, MADV_FREE_REUSABLE)) == -1 && errno == EAGAIN) {
++  }
++  if (ret == -1) {
++    fprintf(stderr, "Failed to decommit VMA region.");
++  }
++#else
+   if (madvise(address, size, MADV_DONTNEED)) {
+     fprintf(stderr, "Failed to decommit VMA region.");
+   }
++#endif
+ }
+ 
+ static void FEX_rp_memory_unmap(void* address, size_t offset, size_t mapped_size) {
+@@ -211,7 +234,15 @@ void* calloc(size_t n, size_t size) {
+   return ::calloc(n, size);
+ }
+ void* memalign(size_t align, size_t s) {
++#ifdef __APPLE__
++  void* ptr = nullptr;
++  if (::posix_memalign(&ptr, align < sizeof(void*) ? sizeof(void*) : align, s) != 0) {
++    return nullptr;
++  }
++  return ptr;
++#else
+   return ::memalign(align, s);
++#endif
+ }
+ void* valloc(size_t size) {
+   return ::valloc(size);
+@@ -226,7 +257,11 @@ void free(void* ptr) {
+   return ::free(ptr);
+ }
+ size_t malloc_usable_size(void* ptr) {
++#ifdef __APPLE__
++  return ::malloc_size(ptr);
++#else
+   return ::malloc_usable_size(ptr);
++#endif
+ }
+ void* aligned_alloc(size_t a, size_t s) {
+   return ::aligned_alloc(a, s);
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 01e5bb2..63cc2c6 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -8,6 +8,7 @@
+ #include <FEXCore/Utils/EnumUtils.h>
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/Telemetry.h>
++#include <FEXCore/Utils/AllocatorHooks.h>
+ #include <FEXCore/Utils/ArchHelpers/Arm64.h>
+ 
+ #include <atomic>
+@@ -2100,66 +2101,76 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+     }
+   }
+ 
+-  // Lock code mutex during any SIGBUS handling that potentially changes code.
+-  // Due to code buffer sharing between threads, code must be carefully backpatched from last to first.
+-  // Multiple threads can be attempting to handle the SIGBUS or even be executing the code being backpatched.
+-  FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
+-
+-  if ((Instr & LDAXR_MASK) == LDAR_INST ||  // LDAR*
+-      (Instr & LDAXR_MASK) == LDAPR_INST) { // LDAPR*
+-    uint32_t LDR = LDR_INST;
+-    LDR |= Size << 30;
+-    LDR |= AddrReg << 5;
+-    LDR |= DataReg;
+-    if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      // Ordering matters with cross-thread visibility!
+-      std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
+-    }
+-    std::atomic_ref<uint32_t>(PC[0]).store(LDR, std::memory_order_release);
+-    ClearICache(&PC[0], 8);
+-    // With the instruction modified, now execute again.
+-    return 0;
+-  } else if ((Instr & LDAXR_MASK) == STLR_INST) { // STLR*
+-    uint32_t STR = STR_INST;
+-    STR |= Size << 30;
+-    STR |= AddrReg << 5;
+-    STR |= DataReg;
+-    if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
+-    }
+-    std::atomic_ref<uint32_t>(PC[0]).store(STR, std::memory_order_release);
+-    ClearICache(&PC[-1], 8);
+-    // Back up one instruction and have another go
+-    return -4;
+-  } else if ((Instr & RCPC2_MASK) == LDAPUR_INST) { // LDAPUR*
+-    // Extract the 9-bit offset from the instruction
+-    uint32_t LDUR = LDUR_INST;
+-    LDUR |= Size << 30;
+-    LDUR |= AddrReg << 5;
+-    LDUR |= DataReg;
+-    LDUR |= Instr & (0b1'1111'1111 << 12);
+-    if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      // Ordering matters with cross-thread visibility!
+-      std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
+-    }
+-    std::atomic_ref<uint32_t>(PC[0]).store(LDUR, std::memory_order_release);
+-    ClearICache(&PC[0], 8);
+-    // With the instruction modified, now execute again.
+-    return 0;
+-  } else if ((Instr & RCPC2_MASK) == STLUR_INST) { // STLUR*
+-    uint32_t STUR = STUR_INST;
+-    STUR |= Size << 30;
+-    STUR |= AddrReg << 5;
+-    STUR |= DataReg;
+-    STUR |= Instr & (0b1'1111'1111 << 12);
+-    if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
++  // 必须先构造 ScopedJITWrite 再加锁 lk，因为 SpinLockFutex 本身位于 MAP_JIT 缓冲区内
++  // 出作用域先解锁 lk 再切回 RX 态，随后在作用域外安全执行 ClearICache
++  std::optional<int64_t> BackpatchRet;
++  void* FlushAddr = nullptr;
++  {
++    FEXCore::Allocator::ScopedJITWrite JITWrite;
++    // Lock code mutex during any SIGBUS handling that potentially changes code.
++    // Due to code buffer sharing between threads, code must be carefully backpatched from last to first.
++    // Multiple threads can be attempting to handle the SIGBUS or even be executing the code being backpatched.
++    FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
++
++    if ((Instr & LDAXR_MASK) == LDAR_INST ||  // LDAR*
++        (Instr & LDAXR_MASK) == LDAPR_INST) { // LDAPR*
++      uint32_t LDR = LDR_INST;
++      LDR |= Size << 30;
++      LDR |= AddrReg << 5;
++      LDR |= DataReg;
++      if (HandleType != UnalignedHandlerType::NonAtomic) {
++        // Ordering matters with cross-thread visibility!
++        std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
++      }
++      std::atomic_ref<uint32_t>(PC[0]).store(LDR, std::memory_order_release);
++      FlushAddr = &PC[0];
++      // With the instruction modified, now execute again.
++      BackpatchRet = 0;
++    } else if ((Instr & LDAXR_MASK) == STLR_INST) { // STLR*
++      uint32_t STR = STR_INST;
++      STR |= Size << 30;
++      STR |= AddrReg << 5;
++      STR |= DataReg;
++      if (HandleType != UnalignedHandlerType::NonAtomic) {
++        std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
++      }
++      std::atomic_ref<uint32_t>(PC[0]).store(STR, std::memory_order_release);
++      FlushAddr = &PC[-1];
++      // Back up one instruction and have another go
++      BackpatchRet = -4;
++    } else if ((Instr & RCPC2_MASK) == LDAPUR_INST) { // LDAPUR*
++      // Extract the 9-bit offset from the instruction
++      uint32_t LDUR = LDUR_INST;
++      LDUR |= Size << 30;
++      LDUR |= AddrReg << 5;
++      LDUR |= DataReg;
++      LDUR |= Instr & (0b1'1111'1111 << 12);
++      if (HandleType != UnalignedHandlerType::NonAtomic) {
++        // Ordering matters with cross-thread visibility!
++        std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
++      }
++      std::atomic_ref<uint32_t>(PC[0]).store(LDUR, std::memory_order_release);
++      FlushAddr = &PC[0];
++      // With the instruction modified, now execute again.
++      BackpatchRet = 0;
++    } else if ((Instr & RCPC2_MASK) == STLUR_INST) { // STLUR*
++      uint32_t STUR = STUR_INST;
++      STUR |= Size << 30;
++      STUR |= AddrReg << 5;
++      STUR |= DataReg;
++      STUR |= Instr & (0b1'1111'1111 << 12);
++      if (HandleType != UnalignedHandlerType::NonAtomic) {
++        std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
++      }
++      std::atomic_ref<uint32_t>(PC[0]).store(STUR, std::memory_order_release);
++      FlushAddr = &PC[-1];
++      // Back up one instruction and have another go
++      BackpatchRet = -4;
+     }
+-    std::atomic_ref<uint32_t>(PC[0]).store(STUR, std::memory_order_release);
+-
+-    ClearICache(&PC[-1], 8);
+-    // Back up one instruction and have another go
+-    return -4;
++  }
++  if (BackpatchRet) {
++    ClearICache(FlushAddr, 8);
++    return *BackpatchRet;
+   }
+ 
+   // Check if another thread backpatched this instruction before this thread got here
+diff --git a/FEXCore/Source/Utils/FileUtils.cpp b/FEXCore/Source/Utils/FileUtils.cpp
+index 179a30d..f55179b 100644
+--- a/FEXCore/Source/Utils/FileUtils.cpp
++++ b/FEXCore/Source/Utils/FileUtils.cpp
+@@ -6,6 +6,7 @@
+ #include <FEXCore/Utils/LogManager.h>
+ 
+ #ifndef _WIN32
++#include <cerrno>
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -31,7 +32,7 @@ extern "C" NTSTATUS RtlUnicodeToUTF8N(OUT PCHAR UTF8StringDestination, IN ULONG
+ #endif
+ 
+ namespace FEXCore::FileUtils {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ static inline bool unlinkat(int fd, const char* path, bool dir) {
+   if (::unlinkat(fd, path, dir ? AT_REMOVEDIR : 0) == -1) {
+     return errno == ENOENT;
+@@ -208,6 +209,82 @@ end:
+   close(dir_fd);
+ }
+ 
++#elif defined(__APPLE__)
++// Darwin 无 Linux getdents64，改用 POSIX openat / fdopendir / readdir 遍历目录
++static inline bool unlinkat(int fd, const char* path, bool dir) {
++  if (::unlinkat(fd, path, dir ? AT_REMOVEDIR : 0) == -1) {
++    return errno == ENOENT;
++  }
++  return true;
++}
++
++static bool RecursiveRemoveDirectory(int parent_fd, const char* Directory) {
++  constexpr int DIR_FLAGS = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
++  int dir_fd = ::openat(parent_fd, Directory, DIR_FLAGS);
++  if (dir_fd == -1) {
++    return errno == ENOENT;
++  }
++
++  DIR* dir = ::fdopendir(dir_fd);
++  if (!dir) {
++    close(dir_fd);
++    return false;
++  }
++
++  bool Result = true;
++  struct dirent* entry;
++  while ((entry = ::readdir(dir)) != nullptr) {
++    std::string_view name(entry->d_name);
++    if (name == "." || name == "..") {
++      continue;
++    }
++    const bool is_dir = entry->d_type == DT_DIR;
++    if (is_dir && !RecursiveRemoveDirectory(dir_fd, entry->d_name)) {
++      Result = false;
++      break;
++    }
++    if (!unlinkat(dir_fd, entry->d_name, is_dir)) {
++      LogMan::Msg::IFmt("Failed to remove file: {}", name);
++      Result = false;
++      break;
++    }
++  }
++
++  ::closedir(dir);
++  return Result;
++}
++
++FEX_DEFAULT_VISIBILITY bool RecursiveRemoveDirectory(const fextl::string& Directory) {
++  return RecursiveRemoveDirectory(AT_FDCWD, Directory.c_str()) && unlinkat(AT_FDCWD, Directory.c_str(), true);
++}
++
++FEX_DEFAULT_VISIBILITY void WalkDirectory(std::string_view Directory,
++                                          fextl::move_only_function<void(std::string_view name, bool is_dir, const void* user_data)> Callback,
++                                          const void* user_data) {
++  constexpr int DIR_FLAGS = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
++  int dir_fd = ::openat(AT_FDCWD, fextl::string(Directory).c_str(), DIR_FLAGS);
++  if (dir_fd == -1) {
++    return;
++  }
++
++  DIR* dir = ::fdopendir(dir_fd);
++  if (!dir) {
++    close(dir_fd);
++    return;
++  }
++
++  struct dirent* entry;
++  while ((entry = ::readdir(dir)) != nullptr) {
++    std::string_view name(entry->d_name);
++    if (name == "." || name == "..") {
++      continue;
++    }
++    Callback(name, entry->d_type == DT_DIR, user_data);
++  }
++
++  ::closedir(dir);
++}
++
+ #else
+ static inline std::optional<UNICODE_STRING> PathToNTPath(std::string_view Path) {
+   UNICODE_STRING PathW;
+diff --git a/FEXCore/Source/Utils/Profiler.cpp b/FEXCore/Source/Utils/Profiler.cpp
+index 67fe0ca..5b3f857 100644
+--- a/FEXCore/Source/Utils/Profiler.cpp
++++ b/FEXCore/Source/Utils/Profiler.cpp
+@@ -2,10 +2,12 @@
+ #include <cstdint>
+ #include <fcntl.h>
+ #ifndef _WIN32
++#ifndef __APPLE__
+ #include <linux/magic.h>
+-#include <sys/stat.h>
+ #include <sys/vfs.h>
+ #endif
++#include <sys/stat.h>
++#endif
+ 
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/Profiler.h>
+diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+index c4cadf4..e930a54 100644
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -6,8 +6,15 @@
+ 
+ #ifndef _WIN32
+ #include <stdlib.h>
++#ifdef __APPLE__
++#include <malloc/malloc.h>
++#include <pthread.h>
++#include <string.h>
++#else
+ #include <malloc.h>
++#endif
+ #include <sys/mman.h>
++#include <FEXCore/Utils/TypeDefines.h>
+ #else
+ #define NTDDI_VERSION 0x0A000005
+ #include <memoryapi.h>
+@@ -111,22 +118,76 @@ FEX_DEFAULT_VISIBILITY extern MMAP_Hook mmap;
+ FEX_DEFAULT_VISIBILITY extern MUNMAP_Hook munmap;
+ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size_t Size);
+ 
++// JIT 内存 W^X 写保护切换（macOS Apple Silicon 下采用可重入的 thread-local 写保护计数）
++#ifdef __APPLE__
++FEX_DEFAULT_VISIBILITY void BeginJITWrite();
++FEX_DEFAULT_VISIBILITY void EndJITWrite();
++FEX_DEFAULT_VISIBILITY void EnsureJITExecutable();
++#else
++inline void BeginJITWrite() {}
++inline void EndJITWrite() {}
++inline void EnsureJITExecutable() {}
++#endif
++
++// RAII 守卫：构造时开放当前线程对 MAP_JIT 区域的写权限，析构时恢复可执行态
++class ScopedJITWrite final {
++public:
++  ScopedJITWrite() {
++    BeginJITWrite();
++  }
++  ~ScopedJITWrite() {
++    EndJITWrite();
++  }
++  ScopedJITWrite(const ScopedJITWrite&) = delete;
++  ScopedJITWrite& operator=(const ScopedJITWrite&) = delete;
++  ScopedJITWrite(ScopedJITWrite&&) = delete;
++  ScopedJITWrite& operator=(ScopedJITWrite&&) = delete;
++};
++
+ // All commit parameters are ignored here, they are unnecessary as Linux supports overcommit
+ 
+ inline void* VirtualAlloc(size_t Size, bool Execute = false, bool Commit = true) {
+-  return FEXCore::Allocator::mmap(nullptr, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++#ifdef __APPLE__
++  // macOS 下可执行匿名内存必须带有 MAP_JIT 标志，并配合 pthread_jit_write_protect_np 切换 W^X
++  const int Flags = MAP_PRIVATE | MAP_ANONYMOUS | (Execute ? MAP_JIT : 0);
++#else
++  const int Flags = MAP_PRIVATE | MAP_ANONYMOUS;
++#endif
++  return FEXCore::Allocator::mmap(nullptr, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), Flags, -1, 0);
+ }
+ 
+ inline void* VirtualAlloc(void* Base, size_t Size, bool Execute = false, bool Commit = true) {
+-  return FEXCore::Allocator::mmap(Base, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++#ifdef __APPLE__
++  const int Flags = MAP_PRIVATE | MAP_ANONYMOUS | (Execute ? MAP_JIT : 0);
++#else
++  const int Flags = MAP_PRIVATE | MAP_ANONYMOUS;
++#endif
++  return FEXCore::Allocator::mmap(Base, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), Flags, -1, 0);
+ }
+ 
+ inline void VirtualFree(void* Ptr, size_t Size) {
+   FEXCore::Allocator::munmap(Ptr, Size);
+ }
+ inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
++#ifdef __APPLE__
++  // macOS 上 madvise(MADV_DONTNEED) 不会清零匿名页；若 LookupCache/CallRetStack 不清零将残留旧指针导致崩溃
++  if (!Ptr || Size == 0) {
++    return;
++  }
++  const uintptr_t Addr = reinterpret_cast<uintptr_t>(Ptr);
++  if ((Addr & (FEXCore::Utils::FEX_HOST_PAGE_SIZE - 1)) == 0 &&
++      (Size & (FEXCore::Utils::FEX_HOST_PAGE_SIZE - 1)) == 0) {
++    // 按宿主页（16 KiB）对齐时，用 MAP_FIXED 匿名零页原子替换，既清零又保持稀疏不耗物理页
++    if (::mmap(Ptr, Size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED) {
++      return;
++    }
++  }
++  ::memset(Ptr, 0, Size);
++#else
+   ::madvise(reinterpret_cast<void*>(Ptr), Size, MADV_DONTNEED);
++#endif
+ }
++inline void VirtualProtect(void) = delete;
+ inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
+   int prot {PROT_NONE};
+   if ((options & ProtectOptions::Read) == ProtectOptions::Read) {
+@@ -143,7 +204,14 @@ inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
+ }
+ 
+ inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control) {
++#ifdef __APPLE__
++  // macOS 不支持 Linux MADV_HUGEPAGE / MADV_NOHUGEPAGE
++  (void)Ptr;
++  (void)Size;
++  (void)Control;
++#else
+   ::madvise(const_cast<void*>(Ptr), Size, Control == THPControl::Enable ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
++#endif
+ }
+ 
+ #endif
+diff --git a/FEXCore/include/FEXCore/Utils/InterruptableConditionVariable.h b/FEXCore/include/FEXCore/Utils/InterruptableConditionVariable.h
+index d81c376..2154f59 100644
+--- a/FEXCore/include/FEXCore/Utils/InterruptableConditionVariable.h
++++ b/FEXCore/include/FEXCore/Utils/InterruptableConditionVariable.h
+@@ -5,9 +5,12 @@
+ #include <chrono>
+ #include <climits>
+ #include <cstdint>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <linux/futex.h>
+ #include <sys/syscall.h>
++#elif defined(__APPLE__)
++#include <condition_variable>
++#include <mutex>
+ #else
+ #include <errhandlingapi.h>
+ #include <synchapi.h>
+@@ -24,7 +27,7 @@ namespace FEXCore {
+  * call can leave the condition variable in an invalid state that breaks later
+  * uses of that object and may cause hangs as a consequence.
+  */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ class InterruptableConditionVariable final {
+ public:
+   bool Wait(struct timespec* Timeout = nullptr) {
+@@ -90,6 +93,59 @@ private:
+     }
+   }
+ };
++#elif defined(__APPLE__)
++// macOS 无 Linux SYS_futex，使用标准 mutex + condition_variable 实现可超时条件变量
++class InterruptableConditionVariable final {
++public:
++  bool Wait(struct timespec* Timeout = nullptr) {
++    std::unique_lock lk(Lock);
++    if (Signaled) {
++      Signaled = false;
++      return true;
++    }
++    if (!Timeout) {
++      CV.wait(lk, [this] { return Signaled; });
++      Signaled = false;
++      return true;
++    }
++    const auto Duration = std::chrono::seconds(Timeout->tv_sec) + std::chrono::nanoseconds(Timeout->tv_nsec);
++    if (!CV.wait_for(lk, Duration, [this] { return Signaled; })) {
++      return false;
++    }
++    Signaled = false;
++    return true;
++  }
++
++  template<class Rep, class Period>
++  bool WaitFor(const std::chrono::duration<Rep, Period>& time) {
++    struct timespec Timeout {};
++    auto SecondsDuration = std::chrono::duration_cast<std::chrono::seconds>(time);
++    Timeout.tv_sec = SecondsDuration.count();
++    Timeout.tv_nsec = std::chrono::duration_cast<std::chrono::nanoseconds>(time - SecondsDuration).count();
++    return Wait(&Timeout);
++  }
++
++  void NotifyOne() {
++    {
++      std::lock_guard lk(Lock);
++      Signaled = true;
++    }
++    CV.notify_one();
++  }
++
++  void NotifyAll() {
++    {
++      std::lock_guard lk(Lock);
++      Signaled = true;
++    }
++    CV.notify_all();
++  }
++
++private:
++  std::mutex Lock;
++  std::condition_variable CV;
++  bool Signaled {false};
++};
+ #else
+ class InterruptableConditionVariable final {
+ public:
+diff --git a/FEXCore/include/FEXCore/Utils/PrctlUtils.h b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
+index f0211fc..dda3b87 100644
+--- a/FEXCore/include/FEXCore/Utils/PrctlUtils.h
++++ b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ 
+ #include <sys/prctl.h>
+ 
+@@ -53,4 +53,4 @@
+ #define PR_GET_MDWE 66
+ #endif
+ 
+-#endif // ifndef _WIN32
++#endif // if !defined(_WIN32) && !defined(__APPLE__)
+diff --git a/FEXCore/include/FEXCore/Utils/SignalScopeGuards.h b/FEXCore/include/FEXCore/Utils/SignalScopeGuards.h
+index 9616a6e..f29cd7b 100644
+--- a/FEXCore/include/FEXCore/Utils/SignalScopeGuards.h
++++ b/FEXCore/include/FEXCore/Utils/SignalScopeGuards.h
+@@ -8,7 +8,7 @@
+ #include <mutex>
+ #include <optional>
+ #include <signal.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <sys/syscall.h>
+ #endif
+ #include <unistd.h>
+@@ -155,10 +155,30 @@ private:
+ // Helper class to mask POSIX signals within a block scope
+ class ScopedSignalMasker final {
+ public:
+-  explicit ScopedSignalMasker(uint64_t Mask)
+-    : OriginalMask(0) {
++  explicit ScopedSignalMasker(uint64_t Mask) {
++#ifdef __APPLE__
++    // macOS 无 SYS_rt_sigprocmask，使用标准 pthread_sigmask + sigset_t
++    sigset_t NewMask;
++    if (Mask == ~0ULL) {
++      sigfillset(&NewMask);
++    } else {
++      sigemptyset(&NewMask);
++      for (int Sig = 1; Sig < NSIG && Sig <= 64; ++Sig) {
++        if (Mask & (1ULL << (Sig - 1))) {
++          sigaddset(&NewMask, Sig);
++        }
++      }
++    }
++    sigset_t PrevMask;
++    if (pthread_sigmask(SIG_SETMASK, &NewMask, &PrevMask) == 0) {
++      OriginalMask = PrevMask;
++    }
++#else
++    uint64_t PrevMask = 0;
+     // Mask all signals, storing the original incoming mask
+-    ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &Mask, &*OriginalMask, sizeof(*OriginalMask));
++    ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &Mask, &PrevMask, sizeof(PrevMask));
++    OriginalMask = PrevMask;
++#endif
+   }
+ 
+   // Move-only type
+@@ -171,11 +191,19 @@ public:
+ 
+   ~ScopedSignalMasker() {
+     if (OriginalMask) {
+-      ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &OriginalMask, nullptr, sizeof(*OriginalMask));
++#ifdef __APPLE__
++      pthread_sigmask(SIG_SETMASK, &*OriginalMask, nullptr);
++#else
++      ::syscall(SYS_rt_sigprocmask, SIG_SETMASK, &*OriginalMask, nullptr, sizeof(*OriginalMask));
++#endif
+     }
+   }
+ private:
++#ifdef __APPLE__
++  std::optional<sigset_t> OriginalMask {};
++#else
+   std::optional<uint64_t> OriginalMask {};
++#endif
+ };
+ 
+ /**
+diff --git a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+index 69e410c..e796168 100644
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -420,8 +420,8 @@ public:
+ private:
+   void* Alloc(size_t Size) override {
+     auto Ptr = FEXCore::Allocator::VirtualAlloc(Size);
+-    uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_PAGE_SIZE);
+-    if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE,
++    uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_HOST_PAGE_SIZE);
++    if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_HOST_PAGE_SIZE,
+                                             FEXCore::Allocator::ProtectOptions::None)) {
+       LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+     }
+diff --git a/FEXCore/include/FEXCore/Utils/TypeDefines.h b/FEXCore/include/FEXCore/Utils/TypeDefines.h
+index ec03ac6..d296ecf 100644
+--- a/FEXCore/include/FEXCore/Utils/TypeDefines.h
++++ b/FEXCore/include/FEXCore/Utils/TypeDefines.h
+@@ -9,4 +9,10 @@ namespace FEXCore::Utils {
+ constexpr size_t FEX_PAGE_SIZE = 4096;
+ constexpr size_t FEX_PAGE_SHIFT = 12;
+ constexpr size_t FEX_PAGE_MASK = ~(FEX_PAGE_SIZE - 1);
++#ifdef __APPLE__
++// Apple Silicon macOS 内核页大小为 16 KiB，护卫页与 mmap/mprotect 须按宿主页对齐
++constexpr size_t FEX_HOST_PAGE_SIZE = 16384;
++#else
++constexpr size_t FEX_HOST_PAGE_SIZE = FEX_PAGE_SIZE;
++#endif
+ } // namespace FEXCore::Utils
+diff --git a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+index bf1bd2b..d160f60 100644
+--- a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
++++ b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+@@ -4,10 +4,12 @@
+ #include <cstdint>
+ #include <limits.h>
+ 
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <linux/futex.h> /* Definition of FUTEX_* constants */
+ #include <sys/syscall.h> /* Definition of SYS_* constants */
+ #include <unistd.h>
++#elif defined(__APPLE__)
++#include <shared_mutex>
+ #else
+ #include <synchapi.h>
+ // Don't pull in all WIN32 headers for INFINITE. Causes too many problems.
+@@ -35,6 +37,40 @@ namespace FEXCore::Utils::WritePriorityMutex {
+ //  - No guaranteed order of wake-ups besides prioritizing writers
+ //  - No support for recursive locking
+ //  - We can't use FUTEX_LOCK_PI to enable priority inheritance
++#ifdef __APPLE__
++// macOS 无 Linux SYS_futex bitset，以 std::shared_mutex 作为写优先共享锁实现
++class Mutex final {
++public:
++  Mutex() = default;
++  Mutex(const Mutex&) = delete;
++  Mutex& operator=(const Mutex&) = delete;
++  Mutex(Mutex&&) = delete;
++  Mutex& operator=(Mutex&&) = delete;
++
++  void lock() {
++    LockImpl.lock();
++  }
++  void lock_shared() {
++    LockImpl.lock_shared();
++  }
++  void unlock() {
++    LockImpl.unlock();
++  }
++  void unlock_shared() {
++    LockImpl.unlock_shared();
++  }
++  bool try_lock() {
++    return LockImpl.try_lock();
++  }
++  bool try_lock_shared() {
++    return LockImpl.try_lock_shared();
++  }
++  void StealAndDropActiveLocks() {}
++
++private:
++  std::shared_mutex LockImpl;
++};
++#else
+ class Mutex final {
+ public:
+   Mutex() = default;
+@@ -409,4 +445,5 @@ private:
+   //  Bits[15:0]: Read-owner count.
+   uint32_t Futex {};
+ };
++#endif
+ } // namespace FEXCore::Utils::WritePriorityMutex
+diff --git a/FEXHeaderUtils/FEXHeaderUtils/Filesystem.h b/FEXHeaderUtils/FEXHeaderUtils/Filesystem.h
+index b00cc58..18cb8f4 100644
+--- a/FEXHeaderUtils/FEXHeaderUtils/Filesystem.h
++++ b/FEXHeaderUtils/FEXHeaderUtils/Filesystem.h
+@@ -9,7 +9,10 @@
+ #include <fcntl.h>
+ #include <memory_resource>
+ #include <string_view>
+-#ifndef _WIN32
++#if defined(__APPLE__)
++#include <copyfile.h>
++#include <limits.h>
++#elif !defined(_WIN32)
+ #include <linux/limits.h>
+ #include <sys/sendfile.h>
+ #else
+@@ -216,7 +219,12 @@ inline bool CopyFile(const fextl::string& From, const fextl::string& To, CopyOpt
+       close(SourceFD);
+       return false;
+     }
++#ifdef __APPLE__
++    // macOS 无 Linux sendfile，改用 fcopyfile 拷贝文件数据
++    bool Result = fcopyfile(SourceFD, DestinationFD, nullptr, COPYFILE_DATA) == 0;
++#else
+     bool Result = sendfile(DestinationFD, SourceFD, nullptr, buf.st_size) == buf.st_size;
++#endif
+     close(DestinationFD);
+     close(SourceFD);
+     return Result;
+diff --git a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
+index dae3d3b..e45190d 100644
+--- a/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
++++ b/FEXHeaderUtils/FEXHeaderUtils/Syscalls.h
+@@ -7,8 +7,12 @@
+ #include <sched.h>
+ #include <signal.h>
+ #include <stdio.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include <syscall.h>
++#elif defined(__APPLE__)
++#include <cerrno>
++#include <pthread.h>
++#include <stdlib.h>
+ #else
+ #include <processthreadsapi.h>
+ #endif
+@@ -51,7 +55,7 @@ namespace FHU::Syscalls {
+ #define SYS_pidfd_open 434
+ #endif
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ inline int32_t getcpu(uint32_t* cpu, uint32_t* node) {
+   // Third argument is unused
+ #if defined(HAS_SYSCALL_GETCPU) && HAS_SYSCALL_GETCPU
+@@ -100,6 +104,50 @@ inline int32_t pidfd_open(pid_t pid, unsigned int flags) {
+ inline ssize_t getrandom(void* buf, size_t buflen, unsigned int flags) {
+   return ::syscall(SYS_getrandom, buf, buflen, flags);
+ }
++#elif defined(__APPLE__)
++
++// macOS 平台系统调用等价替换实现
++inline int32_t getcpu(uint32_t* cpu, uint32_t* node) {
++  if (cpu) {
++    *cpu = 0;
++  }
++  if (node) {
++    *node = 0;
++  }
++  return 0;
++}
++
++inline int32_t gettid() {
++  uint64_t tid = 0;
++  pthread_threadid_np(nullptr, &tid);
++  return static_cast<int32_t>(tid);
++}
++
++inline int32_t tgkill(pid_t, pid_t, int) {
++  errno = ENOSYS;
++  return -1;
++}
++
++inline int32_t statx(int, const char*, int32_t, uint32_t, void*) {
++  errno = ENOSYS;
++  return -1;
++}
++
++inline int32_t renameat2(int, const char*, int, const char*, unsigned int) {
++  errno = ENOSYS;
++  return -1;
++}
++
++inline int32_t pidfd_open(pid_t, unsigned int) {
++  errno = ENOSYS;
++  return -1;
++}
++
++inline ssize_t getrandom(void* buf, size_t buflen, unsigned int) {
++  arc4random_buf(buf, buflen);
++  return static_cast<ssize_t>(buflen);
++}
++
+ #else
+ 
+ inline int32_t getcpu(uint32_t* cpu, uint32_t* node) {
+diff --git a/Source/CMakeLists.txt b/Source/CMakeLists.txt
+index ab9a767..439c13c 100644
+--- a/Source/CMakeLists.txt
++++ b/Source/CMakeLists.txt
+@@ -4,7 +4,9 @@
+ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-strict-aliasing>)
+ 
+ add_subdirectory(Common/)
+-add_subdirectory(Tools/)
++if (NOT APPLE)
++  add_subdirectory(Tools/)
++endif()
+ 
+ if (MINGW)
+   add_subdirectory(Windows/)
+diff --git a/Source/Common/CMakeLists.txt b/Source/Common/CMakeLists.txt
+index d05e07d..e9b2b01 100644
+--- a/Source/Common/CMakeLists.txt
++++ b/Source/Common/CMakeLists.txt
+@@ -10,7 +10,7 @@ set(SRCS
+   SHMStats.cpp
+   VolatileMetadata.cpp)
+ 
+-if (NOT MINGW)
++if (NOT MINGW AND NOT APPLE)
+   list(APPEND SRCS
+     FEXServerClient.cpp
+     FileFormatCheck.cpp
+diff --git a/Source/Common/CPUInfo.cpp b/Source/Common/CPUInfo.cpp
+index fe7faae..9956a55 100644
+--- a/Source/Common/CPUInfo.cpp
++++ b/Source/Common/CPUInfo.cpp
+@@ -6,14 +6,14 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__APPLE__)
+ #include <thread>
+ #else
+ #include <linux/limits.h>
+ #endif
+ 
+ namespace FEX::CPUInfo {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ uint32_t CalculateNumberOfCPUs() {
+   constexpr auto parse_string = FMT_COMPILE("/sys/devices/system/cpu/cpu{}");
+   constexpr auto max_parse_size = ::fmt::formatted_size(parse_string, UINT32_MAX);
+diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
+index 858d76d..99bf60c 100644
+--- a/Source/Common/HostFeatures.cpp
++++ b/Source/Common/HostFeatures.cpp
+@@ -1,9 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ #include "Common/CPUInfo.h"
+ #include "Common/HostFeatures.h"
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__APPLE__)
+ #include "Common/Linux/LinuxVersion.h"
+ #endif
++#ifdef __APPLE__
++#include <bit>
++#include <sys/sysctl.h>
++#endif
+ 
+ #include <FEXCore/Config/Config.h>
+ #include <FEXCore/Core/HostFeatures.h>
+@@ -22,7 +26,10 @@ namespace FEX {
+ void FillMIDRInformationViaLinux(FEXCore::HostFeatures* Features) {
+   auto Cores = FEX::CPUInfo::CalculateNumberOfCPUs();
+   Features->CPUMIDRs.resize(Cores);
+-#ifdef ARCHITECTURE_arm64
++#ifdef __APPLE__
++  // Darwin 上无 /sys/devices/system/cpu/.../midr_el1，统一填入 Apple implementer 标识 0x61
++  std::fill(Features->CPUMIDRs.begin(), Features->CPUMIDRs.end(), 0x61000000u);
++#elif defined(ARCHITECTURE_arm64)
+   for (size_t i = 0; i < Cores; ++i) {
+     std::error_code ec {};
+     fextl::string MIDRPath = fextl::fmt::format("/sys/devices/system/cpu/cpu{}/regs/identification/midr_el1", i);
+@@ -57,7 +64,7 @@ static int ReadSVEVectorLengthInBits() {
+ }
+ #endif
+ 
+-#ifdef ARCHITECTURE_arm64
++#if defined(ARCHITECTURE_arm64) && !defined(__APPLE__)
+ #define GetSysReg(name, reg)                         \
+   static uint64_t Get_##name() {                     \
+     uint64_t Result {};                              \
+@@ -115,6 +122,118 @@ public:
+ FEX::CPUFeatures GetCPUFeaturesFromIDRegisters() {
+   return CPUFeaturesFromID {};
+ }
++#elif defined(ARCHITECTURE_arm64) && defined(__APPLE__)
++// Darwin 用户态读取 ID_AA64*_EL1 会触发 SIGILL，统一改为 sysctlbyname 探测 Apple Silicon 特性
++class CPUFeaturesFromDarwin final : public FEX::CPUFeatures {
++public:
++  CPUFeaturesFromDarwin() {
++    auto QuerySysctlBool = [](const char* Name) -> bool {
++      int Val = 0;
++      size_t Size = sizeof(Val);
++      return ::sysctlbyname(Name, &Val, &Size, nullptr, 0) == 0 && Val != 0;
++    };
++
++    if (QuerySysctlBool("hw.optional.arm.AdvSIMD")) {
++      SetFeature(Feature::FP);
++      SetFeature(Feature::ASIMD);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_FP16")) {
++      SetFeature(Feature::FP16);
++      SetFeature(Feature::ASIMD16);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_AES")) {
++      SetFeature(Feature::AES);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_PMULL")) {
++      SetFeature(Feature::PMULL);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_SHA1")) {
++      SetFeature(Feature::SHA1);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_SHA256")) {
++      SetFeature(Feature::SHA2);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_SHA512")) {
++      SetFeature(Feature::SHA512);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_SHA3")) {
++      SetFeature(Feature::SHA3);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_CRC32")) {
++      SetFeature(Feature::CRC32);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_LSE")) {
++      SetFeature(Feature::LSE);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_LSE2")) {
++      SetFeature(Feature::LSE2);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_RDM")) {
++      SetFeature(Feature::RDM);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_DotProd")) {
++      SetFeature(Feature::DotProd);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_FlagM")) {
++      SetFeature(Feature::FlagM);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_FlagM2")) {
++      SetFeature(Feature::FlagM2);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_DPB")) {
++      SetFeature(Feature::DPB);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_DPB2")) {
++      SetFeature(Feature::DPB2);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_JSCVT")) {
++      SetFeature(Feature::JSCVT);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_FCMA")) {
++      SetFeature(Feature::FCMA);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_LRCPC")) {
++      SetFeature(Feature::LRCPC);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_LRCPC2")) {
++      SetFeature(Feature::LRCPC2);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_FRINTTS")) {
++      SetFeature(Feature::FRINTTS);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_SB")) {
++      SetFeature(Feature::SB);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_BF16")) {
++      SetFeature(Feature::BF16);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_I8MM")) {
++      SetFeature(Feature::I8MM);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_ECV")) {
++      SetFeature(Feature::ECV);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_AFP")) {
++      SetFeature(Feature::AFP);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_RPRES")) {
++      SetFeature(Feature::RPRES);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_CSSC")) {
++      SetFeature(Feature::CSSC);
++    }
++    if (QuerySysctlBool("hw.optional.arm.FEAT_WFxT")) {
++      SetFeature(Feature::WFxt);
++    }
++
++    // Apple Silicon 缓存行为 128 字节（而非 x86 预期的 64 字节），显式禁止 DC ZVA 用于 CLZERO
++    DCZID.SetReg(0b1'0000);
++  }
++};
++
++FEX::CPUFeatures GetCPUFeaturesFromIDRegisters() {
++  return CPUFeaturesFromDarwin {};
++}
+ #endif
+ 
+ class CPUFeaturesFromConfig final : public FEX::CPUFeatures {
+@@ -620,16 +739,28 @@ FEXCore::HostFeatures FetchHostFeatures() {
+ 
+   uint64_t CTR = 0;
+   uint64_t MIDR = 0;
++  bool SupportsCacheMaintenanceOps = true;
+ #if defined(ARCHITECTURE_arm64) && !defined(VIXL_SIMULATOR)
++#ifdef __APPLE__
++  // Darwin 上通过 sysctlbyname 获取缓存行大小并构造等效 CTR，同时禁止用户态裸发缓存维护指令
++  uint64_t CacheLine = 128;
++  size_t CacheLineLen = sizeof(CacheLine);
++  if (::sysctlbyname("hw.cachelinesize", &CacheLine, &CacheLineLen, nullptr, 0) == 0 && CacheLine >= 4) {
++    const uint32_t dmin = static_cast<uint32_t>(std::countr_zero(CacheLine / 4));
++    CTR = static_cast<uint64_t>(dmin) << 16;
++  }
++  SupportsCacheMaintenanceOps = false;
++#else
+   // We need to get the CPU's cache line size
+   // We expect sane targets that have correct cacheline sizes across clusters
+   __asm volatile("mrs %[ctr], ctr_el0" : [ctr] "=r"(CTR));
+   __asm volatile("mrs %[midr], midr_el1" : [midr] "=r"(MIDR));
++#endif
+ #endif
+ 
+   FEXCore::HostFeatures HostFeatures = {};
+   FillMIDRInformationViaLinux(&HostFeatures);
+-  FetchHostFeatures(Features, HostFeatures, true, CTR, MIDR);
++  FetchHostFeatures(Features, HostFeatures, SupportsCacheMaintenanceOps, CTR, MIDR);
+ 
+   HostFeatures.SupportsCPUIndexInTPIDRRO = false;
+   HostFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;

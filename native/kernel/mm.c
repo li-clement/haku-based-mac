@@ -198,6 +198,22 @@ static uint32_t find_free(uint32_t size, bool top_down)
 
 static bool commit(NcKernel *k, uint32_t va, uint32_t size, bool zero)
 {
+    if (k->vm->host_page > NC_PAGE) {
+        uint32_t need = 0;
+        for (uint32_t p = va; p < va + size; p += NC_PAGE) {
+            if (nc_vm_phys(k->vm, p) == UINT32_MAX) {
+                need++;
+            }
+        }
+        if (!need) {
+            return true;
+        }
+        if (!nc_vm_alloc_user_pages(k->vm, va, size, zero)) {
+            return false;
+        }
+        k->vm_commits += need;
+        return true;
+    }
     for (uint32_t p = va; p < va + size;) {
         if (nc_vm_phys(k->vm, p) != UINT32_MAX) {
             p += NC_PAGE;

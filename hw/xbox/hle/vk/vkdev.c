@@ -236,15 +236,33 @@ int hle_vk_init(void)
     vkEnumerateInstanceExtensionProperties(NULL, &nie, NULL);
     g_autofree VkExtensionProperties *iext = g_new(VkExtensionProperties, nie ? nie : 1);
     vkEnumerateInstanceExtensionProperties(NULL, &nie, iext);
-    const char *iexts[2];
+    const char *iexts[6];
     uint32_t nix = 0;
+    bool have_surface = false;
+    VkInstanceCreateFlags iflags = 0;
+#ifdef __ANDROID__
     if (has_ext(iext, nie, VK_KHR_SURFACE_EXTENSION_NAME) &&
         has_ext(iext, nie, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
         iexts[nix++] = VK_KHR_SURFACE_EXTENSION_NAME;
         iexts[nix++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+        have_surface = true;
     }
+#elif defined(__APPLE__)
+    /* macOS (MoltenVK) 需启用 Metal surface 及可移植枚举扩展 */
+    if (has_ext(iext, nie, VK_KHR_SURFACE_EXTENSION_NAME) &&
+        has_ext(iext, nie, VK_EXT_METAL_SURFACE_EXTENSION_NAME)) {
+        iexts[nix++] = VK_KHR_SURFACE_EXTENSION_NAME;
+        iexts[nix++] = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
+        have_surface = true;
+    }
+    if (has_ext(iext, nie, "VK_KHR_portability_enumeration")) {
+        iexts[nix++] = "VK_KHR_portability_enumeration";
+        iflags |= 0x00000001u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
+    }
+#endif
     VkInstanceCreateInfo ici = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .flags = iflags,
         .pApplicationInfo = &app,
         .enabledExtensionCount = nix, .ppEnabledExtensionNames = iexts,
     };
@@ -292,9 +310,14 @@ int hle_vk_init(void)
     bool e_4444 = has_ext(ext, ne, VK_EXT_4444_FORMATS_EXTENSION_NAME);
     bool e_iu8x = has_ext(ext, ne, "VK_EXT_index_type_uint8");
     bool e_iu8k = has_ext(ext, ne, "VK_KHR_index_type_uint8");
+#ifdef __ANDROID__
     bool e_ahb = has_ext(ext, ne,
                          VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) &&
                  has_ext(ext, ne, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+#else
+    bool e_ahb = false;
+#endif
+    bool e_portability = has_ext(ext, ne, "VK_KHR_portability_subset");
     bool e_eds3 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     bool e_gpl = has_ext(ext, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
                  has_ext(ext, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
@@ -521,7 +544,7 @@ int hle_vk_init(void)
     c->cache_control = v13 ? q13.pipelineCreationCacheControl
                            : e_pcc && q_pcc.pipelineCreationCacheControl;
     c->occl_precise = q.features.occlusionQueryPrecise;
-    c->swapchain = nix && has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    c->swapchain = have_surface && has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(v->phys, VK_FORMAT_R16G16_SSCALED, &fp);
     c->sscaled = fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
@@ -669,9 +692,15 @@ int hle_vk_init(void)
     if (u_dce) exts[nx++] = VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME;
     if (u_4444) exts[nx++] = VK_EXT_4444_FORMATS_EXTENSION_NAME;
     if (u_iu8) exts[nx++] = e_iu8k ? "VK_KHR_index_type_uint8" : "VK_EXT_index_type_uint8";
+#ifdef __ANDROID__
     if (c->ahb) {
         exts[nx++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
         exts[nx++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+    }
+#endif
+    if (e_portability) {
+        /* 遵循 Vulkan Portability 规范：若设备暴露该子集扩展则必须启用 */
+        exts[nx++] = "VK_KHR_portability_subset";
     }
     if (c->eds3) exts[nx++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     if (c->gpl) {
@@ -708,8 +737,10 @@ int hle_vk_init(void)
     hle_batch_install(&v->t);           /* strip batching sees every recorded command */
     g_hle_glsl_vk11 = !c->vk13;
     v->t.vkGetDeviceQueue(v->dev, v->qfam, 0, &v->queue);
+#ifdef __ANDROID__
     v->get_ahb_props = c->ahb ? (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
         vkGetDeviceProcAddr(v->dev, "vkGetAndroidHardwareBufferPropertiesANDROID") : NULL;
+#endif
     hle_log("hakuX-hle-back", "vk: device \"%s\" api %u.%u.%u driver 0x%x floor=ok "
             "plus: gpl=%d eds3=%d dbuf=%d m5=%d sscaled=%d local_read=%d fbfetch=%d cache_control=%d "
             "swapchain=%d",

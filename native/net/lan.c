@@ -14,6 +14,7 @@
  * uses the same port.
  */
 #include "native/net/net.h"
+#include "native/compat/platform.h"
 #include "native/core/nc.h"
 
 #include <arpa/inet.h>
@@ -51,7 +52,7 @@ static struct {
 static bool lan_init(void)
 {
     const NcNetConfig *c = nc_net_config();
-    g_lan.fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    g_lan.fd = nc_socket_dgram_nonblock();
     if (g_lan.fd < 0) {
         nc_log("hakuX-native-net", "lan: socket: %s", strerror(errno));
         return false;

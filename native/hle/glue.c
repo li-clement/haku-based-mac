@@ -21,11 +21,11 @@
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/host.h"
 
+#include "native/compat/sigctx.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
-#include <ucontext.h>
 
 void nc_hle_dirty_init(NcVm *vm);
 
@@ -160,7 +160,7 @@ static pthread_mutex_t g_smp_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void smp_signal(int sig, siginfo_t *si, void *uc)
 {
-    const uintptr_t pc = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
+    const uintptr_t pc = nc_sig_pc(uc);
     uint32_t eip;
     uint32_t v;
     if (g_nc_idle_waiting) {

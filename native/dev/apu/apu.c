@@ -22,6 +22,7 @@
  * interrupt line 5, its frame thread, and its settings. */
 
 #include "native/dev/apu/apu_int.h"
+#include "native/compat/platform.h"
 #include "native/core/mmio.h"
 #include "native/core/vm.h"
 #include "native/dev/dev.h"
@@ -48,30 +49,40 @@ ApuConfig g_apu_config = {
 
 void apu_cond_init(pthread_cond_t *c)
 {
-    pthread_condattr_t a;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_cond_init(c, &a);
-    pthread_condattr_destroy(&a);
+    nc_cond_init_monotonic(c);
 }
 
 bool apu_cond_timedwait_us(pthread_cond_t *c, pthread_mutex_t *m, int64_t us)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    ts.tv_sec += us / 1000000;
-    ts.tv_nsec += (long)(us % 1000000) * 1000L;
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_nsec -= 1000000000L;
-        ts.tv_sec++;
+    if (us <= 0) {
+        return false;
     }
-    return pthread_cond_timedwait(c, m, &ts) == 0;
+    return nc_cond_timedwait_rel_ns(c, m, (uint64_t)us * 1000ull) == 0;
 }
 
 bool apu_cond_timedwait_ms(pthread_cond_t *c, pthread_mutex_t *m, int ms)
 {
     return apu_cond_timedwait_us(c, m, (int64_t)ms * 1000);
 }
+
+#ifdef __APPLE__
+typedef struct ApuThreadStart {
+    void *(*fn)(void *);
+    void *arg;
+    char name[64];
+} ApuThreadStart;
+
+/* macOS 线程名需在子线程自身内设置 */
+static void *apu_thread_trampoline(void *p)
+{
+    ApuThreadStart *s = (ApuThreadStart *)p;
+    void *(*fn)(void *) = s->fn;
+    void *arg = s->arg;
+    nc_set_current_thread_name(s->name);
+    free(s);
+    return fn(arg);
+}
+#endif
 
 /* The device code was written for desktop stacks (8 MiB); bionic's default
  * is 1 MiB. */
@@ -80,11 +91,26 @@ void apu_thread_start(pthread_t *t, const char *name, void *(*fn)(void *), void 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8u << 20);
+#ifdef __APPLE__
+    ApuThreadStart *s = malloc(sizeof(*s));
+    if (!s) {
+        pthread_attr_destroy(&attr);
+        return;
+    }
+    s->fn = fn;
+    s->arg = arg;
+    snprintf(s->name, sizeof(s->name), "%s", name ? name : "");
+    const int rc = pthread_create(t, &attr, apu_thread_trampoline, s);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        free(s);
+        return;
+    }
+#else
     pthread_create(t, &attr, fn, arg);
     pthread_attr_destroy(&attr);
-    char n[16];
-    snprintf(n, sizeof(n), "%s", name);
-    pthread_setname_np(*t, n);
+    nc_set_thread_name(*t, name);
+#endif
     if (!joinable) {
         pthread_detach(*t);
     }

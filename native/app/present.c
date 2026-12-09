@@ -8,12 +8,15 @@
  * (nc_present_set_fxaa, nc_present_set_upscale).
  */
 #include "native/app/app.h"
+#include "native/compat/platform.h"
 #include "native/dev/dev.h"
 #include "hw/xbox/hle/vk/display.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 
 #include <string.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include "hw/xbox/hle/prop.h"
 #include <time.h>
 
@@ -154,17 +157,26 @@ static void place(uint32_t fw, uint32_t fh, uint32_t ww, uint32_t wh, float *sx,
     }
 }
 
-/* With nothing new to show, the refresh goes by: the panel keeps the image,
- * and the loop waits for the next vsync, as acquiring an image paced it. */
+/* 当无新帧需要显示时，直接等待下一次垂直同步（与获取 Swapchain 图像节拍一致），并夹紧最长睡眠时间以保持窗口事件响应 */
 static void wait_next_vsync(void)
 {
     const uint64_t now = now_ns(), next = nc_dev_nv2a_next_vsync(now);
-    const uint64_t until = next ? next + 500000ull : now + 4000000ull;
+    uint64_t until = next ? next + 500000ull : now + 4000000ull;
+    if (until > now + 50000000ull) {
+        until = now + 17000000ull;
+    }
     const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+    nc_sleep_until_mono(&ts);
 }
 
-bool nc_present_frame(struct ANativeWindow *win)
+void nc_present_drop(void)
+{
+    /* 传入 NULL 触发 swapchain 层的 drop_window()，等待队列空闲后安全销毁 Surface/Swapchain */
+    uint32_t w = 0, h = 0;
+    (void)hle_present_begin(NULL, &w, &h);
+}
+
+bool nc_present_frame(HlePresentWin *win)
 {
     count_frames();
     debug_poll();

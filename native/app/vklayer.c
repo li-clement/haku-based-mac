@@ -20,12 +20,18 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include "hw/xbox/hle/prop.h"
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 
+#ifdef __APPLE__
+#define LAYER_LIB "libVkLayer_khronos_validation.dylib"
+#else
 #define LAYER_LIB "libVkLayer_khronos_validation.so"
+#endif
 
 static PFN_vkGetInstanceProcAddr g_drv_gipa, g_layer_gipa;
 static VkInstance g_inst;

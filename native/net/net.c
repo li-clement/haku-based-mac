@@ -2,6 +2,7 @@
  * hakuX native core — the network thread and the NIC's frame queues (net.h).
  */
 #include "native/net/net.h"
+#include "native/compat/platform.h"
 #include "native/core/nc.h"
 
 #include <arpa/inet.h>
@@ -10,7 +11,9 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/eventfd.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -37,7 +40,11 @@ static struct {
     pthread_mutex_t lock;               /* both rings */
     pthread_cond_t rx_cond;
     Ring tx, rx;
+#ifdef __linux__
     int wake_fd;                        /* eventfd: frames to send */
+#else
+    int wake_pipe[2];                   /* 非 Linux 平台使用 pipe 唤醒网络线程 */
+#endif
     uint8_t mac[6];                     /* the NIC's station address, 0: none yet */
     uint64_t sent, received;
     char pcap_path[128];                /* pcap=: "" none */
@@ -45,7 +52,11 @@ static struct {
     uint32_t twin;                      /* a console with our MAC, not told yet; 0: none */
 } g_net = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
+#ifdef __linux__
     .wake_fd = -1,
+#else
+    .wake_pipe = { -1, -1 },
+#endif
     .cfg = { .lan_port = 3075, .kai_port = 34523 },
 };
 
@@ -215,8 +226,13 @@ void nc_net_send(const uint8_t *frame, size_t len)
     const bool ok = ring_put(&g_net.tx, frame, len);
     pthread_mutex_unlock(&g_net.lock);
     if (ok) {
+#ifdef __linux__
         const uint64_t one = 1;
         (void)!write(g_net.wake_fd, &one, sizeof(one));
+#else
+        const uint8_t one = 1;
+        (void)!write(g_net.wake_pipe[1], &one, sizeof(one));
+#endif
     }
 }
 
@@ -299,7 +315,7 @@ void nc_net_wait_rx(uint64_t timeout_ns)
     }
     pthread_mutex_lock(&g_net.lock);
     if (g_net.rx.head == g_net.rx.tail) {
-        pthread_cond_timedwait(&g_net.rx_cond, &g_net.lock, &ts);
+        nc_cond_timedwait_mono(&g_net.rx_cond, &g_net.lock, &ts);
     }
     pthread_mutex_unlock(&g_net.lock);
 }
@@ -313,7 +329,11 @@ static void *net_thread(void *arg)
     struct pollfd fds[MAX_FDS];
     time_t last_log = 0;
     for (;;) {
+#ifdef __linux__
         fds[0] = (struct pollfd){ .fd = g_net.wake_fd, .events = POLLIN };
+#else
+        fds[0] = (struct pollfd){ .fd = g_net.wake_pipe[0], .events = POLLIN };
+#endif
         int timeout = 1000;
         const int n = be->fill(fds + 1, MAX_FDS - 1, &timeout);
         if (poll(fds, (nfds_t)(1 + n), timeout) < 0 && errno != EINTR) {
@@ -322,8 +342,14 @@ static void *net_thread(void *arg)
             continue;
         }
         if (fds[0].revents & POLLIN) {
+#ifdef __linux__
             uint64_t v;
             (void)!read(g_net.wake_fd, &v, sizeof(v));
+#else
+            uint8_t drain[64];
+            while (read(g_net.wake_pipe[0], drain, sizeof(drain)) > 0) {
+            }
+#endif
         }
         for (;;) {                      /* the guest's frames, one at a time */
             pthread_mutex_lock(&g_net.lock);
@@ -357,11 +383,7 @@ void nc_net_start(void)
 {
     /* nc_net_wait_rx's deadline is CLOCK_MONOTONIC's: the condition's clock too
      * (with CLOCK_REALTIME's it was long past, and the NIC's thread spun) */
-    pthread_condattr_t attr;
-    pthread_condattr_init(&attr);
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    pthread_cond_init(&g_net.rx_cond, &attr);
-    pthread_condattr_destroy(&attr);
+    nc_cond_init_monotonic(&g_net.rx_cond);
     /* debug: NC_NET="option option ..." over the app's (via debug.hakux.env) */
     const char *env = getenv("NC_NET");
     if (env) {
@@ -379,8 +401,22 @@ void nc_net_start(void)
         nc_log("hakuX-native-net", "network off: the NIC has no link");
         return;
     }
+#ifdef __linux__
     g_net.wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (g_net.wake_fd < 0 || !ring_init(&g_net.tx, TX_SLOTS) || !ring_init(&g_net.rx, RX_SLOTS) || !be->init()) {
+    const bool wake_ok = g_net.wake_fd >= 0;
+#else
+    bool wake_ok = pipe(g_net.wake_pipe) == 0;
+    if (wake_ok) {
+        for (int i = 0; i < 2; i++) {
+            const int fl = fcntl(g_net.wake_pipe[i], F_GETFL, 0);
+            if (fl < 0 || fcntl(g_net.wake_pipe[i], F_SETFL, fl | O_NONBLOCK) < 0 ||
+                fcntl(g_net.wake_pipe[i], F_SETFD, FD_CLOEXEC) < 0) {
+                wake_ok = false;
+            }
+        }
+    }
+#endif
+    if (!wake_ok || !ring_init(&g_net.tx, TX_SLOTS) || !ring_init(&g_net.rx, RX_SLOTS) || !be->init()) {
         nc_log("hakuX-native-net", "%s: couldn't start: the NIC has no link", be->name);
         return;
     }

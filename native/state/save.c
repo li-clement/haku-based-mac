@@ -14,6 +14,7 @@
  * context (nc_kstate_start_context).
  */
 #include "native/state/save.h"
+#include "native/compat/platform.h"
 #include "native/state/sections.h"
 #include "native/core/core.h"
 #include "native/core/irq.h"
@@ -144,11 +145,7 @@ static pthread_once_t g_req_once = PTHREAD_ONCE_INIT;
 
 static void init_req(void)
 {
-    pthread_condattr_t attr;
-    pthread_condattr_init(&attr);
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-    pthread_cond_init(&g_req.cv, &attr);
-    pthread_condattr_destroy(&attr);
+    nc_cond_init_monotonic(&g_req.cv);
 }
 
 static const char *capture(NcKernel *k, const NcFrame *f, bool idle)
@@ -250,7 +247,7 @@ const char *nc_state_save(const char *path)
         int rc = 0;
         while (!g_req.done && (rc == 0 || g_req.taking)) {
             rc = g_req.taking ? pthread_cond_wait(&g_req.cv, &g_req.mu)
-                              : pthread_cond_timedwait(&g_req.cv, &g_req.mu, &ts);
+                              : nc_cond_timedwait_mono(&g_req.cv, &g_req.mu, &ts);
         }
         result = g_req.done ? g_req.result : "the game did not stop";
         g_req.pending = false;          /* not taken: withdrawn */

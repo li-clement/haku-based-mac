@@ -10,9 +10,12 @@
 #include "hw/xbox/hle/host.h"
 
 #include <dlfcn.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vulkan/vulkan.h>
 
 HleCpu nc_hle_regs;
@@ -137,7 +140,11 @@ const char *hle_host_base_path(void)
     static char path[256];
     if (!path[0]) {
         const char *b = getenv("HAKUX_NATIVE_BASE");
+#ifdef __ANDROID__
         snprintf(path, sizeof(path), "%s/", b ? b : "/data/local/tmp/native/hle");
+#else
+        snprintf(path, sizeof(path), "%s/", b ? b : "/tmp/hakux-native/hle");
+#endif
         for (char *p = path + 1; *p; p++) {
             if (*p == '/') {
                 *p = 0;
@@ -177,11 +184,84 @@ void *hle_host_vk_loader(void)
         return (void *)g_custom_gipa;
     }
     if (!gipa) {
+#ifdef __APPLE__
+        /* 按优先级依次探测环境变量指定库、标准 Loader 及 VulkanSDK / Homebrew 路径，并自动补全 MoltenVK ICD */
+        char sdk_root[512] = "";
+        char sdk_vk_path[560] = "";
+        char sdk_mvk_path[560] = "";
+        const char *sdk = getenv("VULKAN_SDK");
+        if (sdk && sdk[0]) {
+            snprintf(sdk_root, sizeof(sdk_root), "%s", sdk);
+        } else {
+            const char *home = getenv("HOME");
+            if (home && home[0]) {
+                char base_dir[512];
+                snprintf(base_dir, sizeof(base_dir), "%s/VulkanSDK", home);
+                DIR *d = opendir(base_dir);
+                if (d) {
+                    char best_ver[256] = "";
+                    struct dirent *ent;
+                    while ((ent = readdir(d)) != NULL) {
+                        if (ent->d_name[0] == '.') {
+                            continue;
+                        }
+                        char cand_root[512], cand_lib1[560], cand_lib2[560];
+                        snprintf(cand_root, sizeof(cand_root), "%s/%s/macOS", base_dir, ent->d_name);
+                        snprintf(cand_lib1, sizeof(cand_lib1), "%s/lib/libvulkan.1.dylib", cand_root);
+                        snprintf(cand_lib2, sizeof(cand_lib2), "%s/lib/libMoltenVK.dylib", cand_root);
+                        if ((access(cand_lib1, R_OK) == 0 || access(cand_lib2, R_OK) == 0) &&
+                            (!best_ver[0] || strcmp(ent->d_name, best_ver) > 0)) {
+                            snprintf(best_ver, sizeof(best_ver), "%s", ent->d_name);
+                            snprintf(sdk_root, sizeof(sdk_root), "%s", cand_root);
+                        }
+                    }
+                    closedir(d);
+                }
+            }
+        }
+        if (sdk_root[0]) {
+            snprintf(sdk_vk_path, sizeof(sdk_vk_path), "%s/lib/libvulkan.1.dylib", sdk_root);
+            snprintf(sdk_mvk_path, sizeof(sdk_mvk_path), "%s/lib/libMoltenVK.dylib", sdk_root);
+            if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
+                char icd_path[600];
+                snprintf(icd_path, sizeof(icd_path), "%s/share/vulkan/icd.d/MoltenVK_icd.json", sdk_root);
+                if (access(icd_path, R_OK) == 0) {
+                    setenv("VK_DRIVER_FILES", icd_path, 0);
+                }
+            }
+        }
+        const char *cands[8] = {
+            getenv("HAKUX_VULKAN_LIB"),
+            "libvulkan.1.dylib",
+            sdk_vk_path[0] ? sdk_vk_path : NULL,
+            sdk_mvk_path[0] ? sdk_mvk_path : NULL,
+            "libvulkan.dylib",
+            "libMoltenVK.dylib",
+            "/usr/local/lib/libvulkan.1.dylib",
+            "/opt/homebrew/lib/libvulkan.1.dylib",
+        };
+        for (unsigned i = 0; i < 8 && !gipa; i++) {
+            if (!cands[i] || !cands[i][0]) {
+                continue;
+            }
+            void *lib = dlopen(cands[i], RTLD_NOW | RTLD_LOCAL);
+            if (lib) {
+                gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+                if (!gipa) {
+                    dlclose(lib);
+                }
+            }
+        }
+        if (!gipa) {
+            nc_log("hakuX-native-hle", "未找到可用的 macOS Vulkan Loader (请检查 VULKAN_SDK 或 libvulkan.1.dylib)");
+        }
+#else
         void *lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
         gipa = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : NULL;
         if (!gipa) {
             nc_log("hakuX-native-hle", "no Vulkan loader: %s", dlerror());
         }
+#endif
     }
     return (void *)gipa;
 }

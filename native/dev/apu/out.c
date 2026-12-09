@@ -11,8 +11,13 @@
  * stream again (reopen_thread).
  */
 #include "native/dev/apu/apu_int.h"
+#include "native/compat/platform.h"
 
+#ifdef __ANDROID__
 #include <aaudio/AAudio.h>
+#elif defined(__APPLE__)
+#include <AudioToolbox/AudioToolbox.h>
+#endif
 
 #define OUT_RATE 48000
 #define OUT_FRAME_BYTES 4   /* a stereo sample: two 16-bit channels */
@@ -25,7 +30,13 @@ static struct {
     int samples;             /* the callback's size, in frames */
     pthread_cond_t *wake;
     pthread_mutex_t mu;      /* stream, app_paused: the activity's thread, reopen_thread */
+#ifdef __ANDROID__
     AAudioStream *stream;    /* NULL: none (reopen_thread drains the ring) */
+#elif defined(__APPLE__)
+    AudioQueueRef aq;        /* macOS AudioQueue 音频输出队列 */
+    AudioQueueBufferRef bufs[3];
+    bool aq_stopping;
+#endif
     bool started, app_paused;
     bool reopening;          /* reopen_thread runs */
     uint32_t callbacks, short_callbacks;
@@ -84,6 +95,8 @@ static void fill(uint8_t *stream, int bytes)
     }
     pthread_cond_broadcast(g_out.wake);
 }
+
+#ifdef __ANDROID__
 
 static aaudio_data_callback_result_t on_data(AAudioStream *s, void *user, void *data, int32_t frames)
 {
@@ -180,7 +193,7 @@ static void *reopen_thread(void *arg)
             next.tv_nsec -= 1000000000L;
             next.tv_sec++;
         }
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+        nc_sleep_until_mono(&next);
         fill(buf, len);
         waited_ns += period_ns;
     }
@@ -247,3 +260,127 @@ void nc_audio_set_paused(bool on)
     }
     pthread_mutex_unlock(&g_out.mu);
 }
+
+#elif defined(__APPLE__)
+
+/* AudioQueue 数据回调函数：从环形缓冲区拉取 PCM 样本并重新入队 */
+static void aq_callback(void *user, AudioQueueRef q, AudioQueueBufferRef buf)
+{
+    (void)user;
+    if (__atomic_load_n(&g_out.aq_stopping, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    fill(buf->mAudioData, (int)buf->mAudioDataBytesCapacity);
+    buf->mAudioDataByteSize = buf->mAudioDataBytesCapacity;
+    AudioQueueEnqueueBuffer(q, buf, 0, NULL);
+}
+
+/* 创建并配置 macOS AudioQueue 48kHz 16-bit 立体声输出队列 */
+static AudioQueueRef open_aq(OSStatus *status_out)
+{
+    const char *null_audio = getenv("NC_AUDIO_NULL");
+    if (null_audio && atoi(null_audio) != 0) {
+        *status_out = -1;
+        return NULL;
+    }
+    AudioStreamBasicDescription fmt = {
+        .mSampleRate = OUT_RATE,
+        .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+        .mBytesPerPacket = OUT_FRAME_BYTES,
+        .mFramesPerPacket = 1,
+        .mBytesPerFrame = OUT_FRAME_BYTES,
+        .mChannelsPerFrame = 2,
+        .mBitsPerChannel = 16,
+    };
+    AudioQueueRef q = NULL;
+    OSStatus st = AudioQueueNewOutput(&fmt, aq_callback, NULL, NULL, NULL, 0, &q);
+    if (st != noErr || !q) {
+        *status_out = st;
+        return NULL;
+    }
+    const UInt32 bytes = (UInt32)(g_out.samples * OUT_FRAME_BYTES);
+    for (int i = 0; i < 3; i++) {
+        st = AudioQueueAllocateBuffer(q, bytes, &g_out.bufs[i]);
+        if (st != noErr) {
+            AudioQueueDispose(q, true);
+            *status_out = st;
+            return NULL;
+        }
+        memset(g_out.bufs[i]->mAudioData, 0, bytes);
+        g_out.bufs[i]->mAudioDataByteSize = bytes;
+        AudioQueueEnqueueBuffer(q, g_out.bufs[i], 0, NULL);
+    }
+    *status_out = noErr;
+    return q;
+}
+
+/* 当静音模式或音频设备不可用时，按音频帧率定时排空环形缓冲区以维持 APU 节拍 */
+static void *mac_drain_thread(void *arg)
+{
+    (void)arg;
+    static uint8_t buf[16384];
+    const int len = MIN(g_out.samples * OUT_FRAME_BYTES, (int)sizeof(buf));
+    const long period_ns = (long)((int64_t)(len / OUT_FRAME_BYTES) * 1000000000LL / OUT_RATE);
+    struct timespec next;
+    clock_gettime(CLOCK_MONOTONIC, &next);
+    for (;;) {
+        next.tv_nsec += period_ns;
+        while (next.tv_nsec >= 1000000000L) {
+            next.tv_nsec -= 1000000000L;
+            next.tv_sec++;
+        }
+        nc_sleep_until_mono(&next);
+        fill(buf, len);
+    }
+    return NULL;
+}
+
+int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
+{
+    g_out.buf = calloc(1, (size_t)capacity_bytes);
+    g_out.cap = (uint32_t)capacity_bytes;
+    g_out.samples = samples;
+    g_out.wake = wake;
+
+    OSStatus st = noErr;
+    AudioQueueRef q = open_aq(&st);
+    pthread_mutex_lock(&g_out.mu);
+    g_out.started = true;
+    g_out.aq = q;
+    bool ok = false;
+    if (q) {
+        ok = g_out.app_paused || AudioQueueStart(q, NULL) == noErr;
+        if (!ok) {
+            __atomic_store_n(&g_out.aq_stopping, true, __ATOMIC_RELEASE);
+            AudioQueueDispose(q, true);
+            g_out.aq = NULL;
+        } else {
+            nc_log("hakuX-apu", "macOS AudioQueue 已就绪 (%d Hz, %d samples/buf%s)",
+                   OUT_RATE, samples, g_out.app_paused ? ", 初始暂停" : "");
+        }
+    }
+    pthread_mutex_unlock(&g_out.mu);
+    if (!ok) {
+        nc_log("hakuX-apu", "macOS 音频启用静音排空模式 (OSStatus=%d)", (int)st);
+        pthread_t t;
+        apu_thread_start(&t, "apu.drain", mac_drain_thread, NULL, false);
+    }
+    return samples * OUT_FRAME_BYTES;
+}
+
+void nc_audio_set_paused(bool on)
+{
+    pthread_mutex_lock(&g_out.mu);
+    g_out.app_paused = on;
+    if (g_out.aq && g_out.started) {
+        if (on) {
+            AudioQueuePause(g_out.aq);
+        } else {
+            AudioQueueStart(g_out.aq, NULL);
+        }
+    }
+    pthread_mutex_unlock(&g_out.mu);
+}
+
+#endif
