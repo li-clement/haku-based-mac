@@ -1,4 +1,4 @@
-# The hakuX app's native core: libhakuxcore.so, loaded by NativeCoreActivity
+# The haku-based-mac app's native core: libhakuxcore.so, loaded by NativeCoreActivity
 # next to libSDL3.so. The front end (native/app) is the only thing it exports
 # (SDL_main and its JNI); everything linked in statically stays hidden.
 
@@ -38,7 +38,7 @@ add_library(hakuxcore SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
 )
-target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared android log)
+target_link_libraries(hakuxcore PRIVATE haku_based_mac_native haku_based_mac_hle SDL3::SDL3-shared android log)
 if(TARGET adrenotools)
   target_link_libraries(hakuxcore PRIVATE adrenotools)
   target_compile_definitions(hakuxcore PRIVATE NC_ADRENOTOOLS=1)

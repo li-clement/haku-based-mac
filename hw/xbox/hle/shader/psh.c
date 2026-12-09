@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — Xbox pixel shaders -> GLSL (pure). See psh.h.
+ * haku-based-mac HLE GPU — Xbox pixel shaders -> GLSL (pure). See psh.h.
  *
  * Register combiners (D3DPIXELSHADERDEF, NV_register_combiners on NV2A):
  * - input byte: bits 0-3 register, bit 4 alpha channel (RGB portion: .aaa;
@@ -381,6 +381,10 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         k->point_sprite ? "vec4(gl_PointCoord, 1.0, 1.0)" : "vTex3i");
     if (k->wbuf) {
         put(&b, HLE_WBUF_CALC_GLSL);
+    } else if (k->vol & HLE_PSH_ZCUT) {
+        /* 必须在任何 discard（alpha_kill / alpha_test / clipplane）之前计算深度偏导，
+         * 避免 Metal 下 discard_fragment() 后调用 dfdx/dfdy 产生未定义 NaN 导致 UI 图标闪烁消失 */
+        put(&b, "  float zSlope = max(abs(dFdx(gl_FragCoord.z)), abs(dFdy(gl_FragCoord.z)));\n");
     }
     /* the table modes' distance: signed, as D3D's fog modes (LTCG 5849
      * 0x5421d0: 0x2601 linear, 0x800 / 0x801 exp, never the _ABS ones);
@@ -564,7 +568,9 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     final_combiner(&b, k);
     put(&b, "  outc = clamp(outc, 0.0, 1.0);\n");
     if (k->alpha_test && k->alpha_func < 8) {
-        put(&b, "  { float a = outc.a, r = pc.alpha_ref; if (!(%s)) discard; }\n",
+        /* 按 8 位整数通道比较（与 NV2A 硬件一致），避免浮点插值 1 ULP 误差导致边界 Alpha 像素被误丢弃 */
+        put(&b, "  { float a = floor(outc.a * 255.0 + 0.5), r = floor(pc.alpha_ref * 255.0 + 0.5);\n"
+                "    if (!(%s)) discard; }\n",
             k_cmp[k->alpha_func]);
     }
     if (k->fbfetch & HLE_FB_ZEQ) {
@@ -599,7 +605,12 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         "    ivec4 r = clamp(dv %s sv, ivec4(-128), ivec4(127));\n"
         "    oColor = vec4(r & 255) / 255.0; }\n", "oColor", k->sblend == 1 ? "+" : "-");
     }
-    put(&b, "%s}\n", k->wbuf ? HLE_WBUF_STORE_GLSL : "");
+    /* 若无原生 24 位定点深度缓冲（如 Apple Silicon / AMD 模拟为 D32_SFLOAT_S8），
+     * 在非 W-buffering 路径按 24 位步进叠加片元偏移并向下取整，消除亚步长尾数导致的同深度测试失败 */
+    put(&b, "%s}\n", k->wbuf ? HLE_WBUF_STORE_GLSL :
+        (k->vol & HLE_PSH_ZCUT) ? "  { float zsf = uintBitsToFloat(pc.psc[19]);\n"
+        "    float zo = uintBitsToFloat(pc.psc[18]) + (zsf != 0.0 ? zsf * zSlope * 16777215.0 : 0.0);\n"
+        "    gl_FragDepth = clamp(floor(gl_FragCoord.z * 16777215.0 + zo) / 16777215.0, 0.0, 1.0); }\n" : "");
     if (unsupported) {
         *unsupported = unsup;
     }

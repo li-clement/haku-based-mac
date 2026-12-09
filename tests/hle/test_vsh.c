@@ -120,6 +120,21 @@ static void test_overflow(void)
     HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, 512) == 0);
 }
 
+/* 验证 DP4/DP3/DPH 使用单次舍入 nvdot 且默认路径生成精确两步裁剪深度校正 */
+static void test_nvdot_zclip(void)
+{
+    HleVshKey k = { .in_mask = 1 };
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "float nvdot(vec4 a, vec4 b)") != NULL);
+    HT_CHECK(strstr(buf, "vec4(nvdot(v0.xyzw, c[100].xyzw))") != NULL);
+    HT_CHECK(strstr(buf, "for (int zi = 0; zi < 2; zi++)") != NULL);
+    HT_CHECK(strstr(buf, "gl_Position = vec4(ndc * w, zC, w);") != NULL);
+    k.zfree = 1;
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "for (int zi = 0; zi < 2; zi++)") == NULL);
+    HT_CHECK(strstr(buf, "gl_Position = vec4(ndc * w, 0.0, w);") != NULL);
+}
+
 int main(void)
 {
     HT_RUN(test_program);
@@ -128,5 +143,6 @@ int main(void)
     HT_RUN(test_stops_at_final);
     HT_RUN(test_unwritten_fog);
     HT_RUN(test_overflow);
+    HT_RUN(test_nvdot_zclip);
     HT_DONE();
 }

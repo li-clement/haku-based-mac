@@ -1,5 +1,5 @@
 /*
- * hakuX native core — the voices' resampler (resample.c, linear with NEON):
+ * haku-based-mac native core — the voices' resampler (resample.c, linear with NEON):
  * libsamplerate's callback API, the subset the VP uses.
  */
 #ifndef NATIVE_DEV_APU_VP_RESAMPLE_H

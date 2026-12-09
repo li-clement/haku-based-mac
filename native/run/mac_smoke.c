@@ -1,5 +1,5 @@
 /*
- * hakuX macOS M1 冒烟验证程序：
+ * haku-based-mac macOS M1 冒烟验证程序：
  * 1. 验证跨平台线程同步原语（HleSem / HleCond / nc_sleep_until_mono / nc_tid）；
  * 2. 验证 64 MiB 匿名共享内存创建及多虚拟地址别名映射读写一致性；
  * 3. 验证通过 MoltenVK 初始化 HLE Vulkan 后端并满足 Floor 能力基线。
@@ -35,7 +35,7 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext);
 void nc_audio_set_paused(bool on);
 
 /* ---- M1 阶段不含 FEXCore，提供 cpu.h 的最小链接桩 ---- */
-#ifndef HAKUX_WITH_FEX
+#ifndef HAKU_BASED_MAC_WITH_FEX
 void nc_context_export(const NcCpuContext *c, NcCpuState *s) { (void)c; memset(s, 0, sizeof(*s)); }
 void nc_context_import(NcCpuContext *c, const NcCpuState *s) { (void)s; memset(c, 0, sizeof(*c)); }
 void nc_frame_save(const NcFrame *f, NcCpuContext *c) { (void)f; memset(c, 0, sizeof(*c)); }
@@ -242,6 +242,12 @@ static NcVm g_m3_vm;
 static NcCpu *g_m3_cpu;
 static uint64_t g_m3_unaligned_faults;
 static uint64_t g_m3_dirty_faults;
+static uint64_t g_m3_catchups;
+
+static void m3_on_catch_up(void)
+{
+    __atomic_fetch_add(&g_m3_catchups, 1, __ATOMIC_RELAXED);
+}
 
 static bool m3_sysop(void *opaque, NcFrame *f, enum NcSysOp op, unsigned size)
 {
@@ -419,6 +425,26 @@ static int test_m3_vm16k_and_faults(void)
     const uint32_t aln_va = NC_CONTIG_WINDOW | (aln_spa + 14u);
     nc_wr32(g_m3_vm.phys + aln_spa + 14u, 0x12340009u);
 
+    /* 5C. 16 KiB 边缘块隔离与 g_cspan 偏移区间精确命中准备 */
+    const uint32_t edge_spa = nc_vm_alloc_phys_ex(&g_m3_vm, 0xC000u, 0, g_m3_vm.ram_size, 0x4000u, false);
+    const uint32_t cspan_spa = nc_vm_alloc_phys_ex(&g_m3_vm, 0x4000u, 0, g_m3_vm.ram_size, 0x4000u, false);
+    if (edge_spa == UINT32_MAX || cspan_spa == UINT32_MAX) {
+        fprintf(stderr, "FAIL: 分配 16 KiB 边缘块与 cspan 测试物理页失败\n");
+        return 1;
+    }
+    const uint32_t target_pa = edge_spa + 0x1000u;
+    const uint32_t target_len = 0x8000u; /* 跨越 3 个 16 KiB 块：首块含邻居 0..0x1000，中块纯内部，尾块含邻居 */
+    uint32_t w0_before = 0, wl_before = 0;
+    const uint64_t sum_before = hle_mem_wseq_sum(target_pa, target_len, &w0_before, &wl_before);
+    const uint64_t in_before = sum_before - w0_before - wl_before;
+    nc_vm_protect_pages(&g_m3_vm, edge_spa, 4, true);
+
+    g_m3_catchups = 0;
+    hle_barrier_set_catch_up(m3_on_catch_up);
+    hle_barrier_arm_copied(cspan_spa + 0x200u, 0x400u);
+    const uint32_t edge_nbr_va = NC_CONTIG_WINDOW | (edge_spa + 0x10u);
+    const uint32_t cspan_hit_va = NC_CONTIG_WINDOW | (cspan_spa + 0x240u);
+
     /* 代码与栈：按 16 KiB 对齐映射 */
     const uint32_t code_va = 0x00300000u, stack_va = 0x00310000u;
     if (!nc_vm_alloc_at(&g_m3_vm, code_va, 0x4000u, NULL) ||
@@ -460,6 +486,9 @@ static int test_m3_vm16k_and_faults(void)
     EMIT_U8(0xC7); EMIT_U8(0x05); EMIT_U32(wp_va + 4u); EMIT_U32(0xCAFEBABEu);
     EMIT_U8(0xB9); EMIT_U32(aln_va);
     EMIT_U8(0xF0); EMIT_U8(0xFF); EMIT_U8(0x01);
+    /* 5) 写入未对齐目标首 16 KiB 块内邻居子页，及非 0 页内偏移的 g_cspan 区间 */
+    EMIT_U8(0xC7); EMIT_U8(0x05); EMIT_U32(edge_nbr_va); EMIT_U32(0x13572468u);
+    EMIT_U8(0xC7); EMIT_U8(0x05); EMIT_U32(cspan_hit_va); EMIT_U32(0x24681357u);
     EMIT_U8(0xF4);
 #undef EMIT_U8
 #undef EMIT_U32
@@ -486,6 +515,34 @@ static int test_m3_vm16k_and_faults(void)
 
     sigaction(SIGSEGV, &old_segv, NULL);
     sigaction(SIGBUS, &old_bus, NULL);
+    hle_barrier_set_catch_up(NULL);
+
+    /* 校验 16 KiB 首块邻居写入不影响内部块 wseq 且精准触发非 0 偏移 g_cspan catch_up */
+    uint32_t w0_after = 0, wl_after = 0;
+    const uint64_t sum_after = hle_mem_wseq_sum(target_pa, target_len, &w0_after, &wl_after);
+    const uint64_t in_after = sum_after - w0_after - wl_after;
+    if (w0_after <= w0_before || in_after != in_before || wl_after != wl_before) {
+        fprintf(stderr, "FAIL: 16 KiB 边缘块 wseq 统计隔离异常 w0=(%u->%u) in=(%llu->%llu) wl=(%u->%u)\n",
+                w0_before, w0_after, (unsigned long long)in_before, (unsigned long long)in_after,
+                wl_before, wl_after);
+        return 1;
+    }
+    if (g_m3_catchups != 1u) {
+        fprintf(stderr, "FAIL: 非 0 偏移 g_cspan catch_up 回调次数异常 got=%llu expect=1\n",
+                (unsigned long long)g_m3_catchups);
+        return 1;
+    }
+    /* 校验同一 16 KiB 宿主页脏位被他处清除后，写序计数依然严格保持增长 */
+    (void)hle_mem_written(edge_spa, NC_PAGE);
+    uint32_t w0_cleared = 0, wl_cleared = 0;
+    (void)hle_mem_wseq_sum(target_pa, target_len, &w0_cleared, &wl_cleared);
+    if (w0_cleared <= w0_before) {
+        fprintf(stderr, "FAIL: 清除脏位后 16 KiB 首块写序未保持增长 w0=(%u->%u)\n",
+                w0_before, w0_cleared);
+        return 1;
+    }
+    nc_vm_free_phys(&g_m3_vm, edge_spa, 0xC000u);
+    nc_vm_free_phys(&g_m3_vm, cspan_spa, 0x4000u);
 
     /* 校验 Split Slot、noaccess 伪共享邻居、W2 写保护、真非对齐原子自增全量通过 */
     const uint32_t split_res = nc_rd32(g_m3_vm.phys + spa_a + 6 * NC_PAGE);
@@ -514,7 +571,7 @@ static int test_m3_vm16k_and_faults(void)
                 aln_res, (unsigned long long)g_m3_unaligned_faults, (unsigned long long)g_m3_dirty_faults);
         return 1;
     }
-    printf("PASS: Split槽仿真 + noaccess邻居隔离 + W2写保护合并 + ESR精准对齐故障 (dirty=%llu unaligned=%llu)\n",
+    printf("PASS: Split槽仿真 + noaccess邻居隔离 + W2写保护合并 + ESR精准对齐故障 + 16K边缘块与cspan回归 (dirty=%llu unaligned=%llu)\n",
            (unsigned long long)g_m3_dirty_faults, (unsigned long long)g_m3_unaligned_faults);
     return 0;
 }
@@ -537,7 +594,7 @@ static void *sem_waker(void *arg)
 
 static int test_sync_and_sleep(void)
 {
-    nc_set_current_thread_name("hakux-smoke");
+    nc_set_current_thread_name("haku-based-smk");
     if (nc_tid() == 0) {
         fprintf(stderr, "FAIL: nc_tid() 返回 0\n");
         return 1;
@@ -598,7 +655,7 @@ static int test_sync_and_sleep(void)
 static int test_shm_alias(void)
 {
     const size_t size = 64u << 20;
-    const int fd = nc_create_anon_shm("hakux-smoke", size);
+    const int fd = nc_create_anon_shm("haku-based-mac-smoke", size);
     if (fd < 0) {
         perror("nc_create_anon_shm");
         return 1;
@@ -724,7 +781,7 @@ int main(void)
     if (test_moltenvk() != 0) {
         return 1;
     }
-#ifdef HAKUX_WITH_FEX
+#ifdef HAKU_BASED_MAC_WITH_FEX
     if (test_fex_jit() != 0) {
         return 1;
     }

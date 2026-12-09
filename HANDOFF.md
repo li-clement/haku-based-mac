@@ -10,7 +10,7 @@ debug knobs; local-only) first.
 - `v1.0.0-prepare` is v0.3.1, then the new core squashed into one commit
   (`405b7063a9` "new core"), then the core review's fixes, one commit per
   fix.
-- The review: the Claude Doc "hakuX new core — technical debt and
+- The review: the Claude Doc "haku-based-mac new core — technical debt and
   performance review" (https://claude.ai/artifact/S47Pw9aYhRbgdbpcnK4bYi).
   It has 65 findings (P1-P37 performance, D1-D30 debt and risk) and a
   37-item plan in Now / Next / Later tables with a Status column. Its
@@ -47,7 +47,7 @@ DOA2 mod (below).
   configure: `android/README.md`.
 - Savestates from adb: `setprop debug.hakux.state save:<slot>` or
   `load:<slot>` (a new value each time). Use a slot the user doesn't have.
-- GPU time: `setprop debug.hakux.perf <new value>` logs `hakuX-hle-prof:
+- GPU time: `setprop debug.hakux.perf <new value>` logs `haku-based-mac-hle-prof:
   gpu=` once a second for `debug.hakux.perfsec` seconds (10 by default).
   For A/B in one session, flip a quirk live with `debug.hakux.quirks`
   (`+name` / `-name`): separate launches of the same slot drift.
@@ -177,7 +177,7 @@ writes `mod.txt`; the XBE is
 (`snap`/`diff` for counters, `mats`/`mats1[:va]` for matrix runs and
 physical addresses), `NC_WATCHPA=pa:len:delay` (who stores there; the clock
 is checked every 4096 rearms, so use a delay of 30 s or less and read
-the log ~40 s later), `HAKUX_HLE_PROBE` with `debug.hakux.probe <new>` to
+the log ~40 s later), `HAKU_BASED_MAC_HLE_PROBE` with `debug.hakux.probe <new>` to
 re-arm, `debug.hakux.vpeek va:256` (at most 256 words), `tools/hle/re/`
 `cgraph.py` (call graph and trees) and `callargs.py` (a function's call
 sites with their pushed arguments).

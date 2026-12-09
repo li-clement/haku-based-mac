@@ -1,5 +1,5 @@
 /*
- * hakuX native core — guest-write tracking for the HLE layer.
+ * haku-based-mac native core — guest-write tracking for the HLE layer.
  *
  * The HLE layer asks whether the guest CPU wrote guest RAM since it last
  * looked (host.h, hle_host_mem_*), and needs to hear about the first
@@ -281,7 +281,7 @@ static void dev_watch(uint32_t start, uint32_t length, void *ra0, void *ra1)
     logged++;
     Dl_info di;
     const uintptr_t base = dladdr((void *)dev_watch, &di) ? (uintptr_t)di.dli_fbase : 0;
-    nc_log("hakuX-native-watch", "device write to pa %08x, %u bytes, from +%lx +%lx",
+    nc_log("haku-based-mac-native-watch", "device write to pa %08x, %u bytes, from +%lx +%lx",
            start, length, (unsigned long)((uintptr_t)ra0 - base),
            (unsigned long)((uintptr_t)ra1 - base));
 }
@@ -358,7 +358,7 @@ static bool watch_on(void)
         on = s && sscanf(s, "%x:%x:%u", &g_wlo, &g_whi, &g_wdelay) >= 2 && g_whi;
         g_whi += g_wlo;
         if (on) {
-            nc_log("hakuX-native-watch", "stores to pa %08x..%08x, from %u s", g_wlo, g_whi, g_wdelay);
+            nc_log("haku-based-mac-native-watch", "stores to pa %08x..%08x, from %u s", g_wlo, g_whi, g_wdelay);
         }
     }
     return on;
@@ -384,7 +384,7 @@ static bool watch_armed(void)
     }
     if (now - t0 >= (uint64_t)g_wdelay * 1000000000ull) {
         armed = true;
-        nc_log("hakuX-native-watch", "armed");
+        nc_log("haku-based-mac-native-watch", "armed");
     }
     return armed;
 }
@@ -399,9 +399,9 @@ void nc_hle_watch_store(uint32_t va, uint32_t pa, uint32_t eip, uint32_t len)
     static unsigned logged;
     if (logged++ < 300) {
         if (len) {
-            nc_log("hakuX-native-watch", "host store to %08x (pa %08x), %u bytes", va, pa, len);
+            nc_log("haku-based-mac-native-watch", "host store to %08x (pa %08x), %u bytes", va, pa, len);
         } else {
-            nc_log("hakuX-native-watch", "guest store to %08x (pa %08x) at eip %08x", va, pa, eip);
+            nc_log("haku-based-mac-native-watch", "guest store to %08x (pa %08x) at eip %08x", va, pa, eip);
         }
     }
 }
@@ -447,13 +447,20 @@ void hle_va_store(uint32_t va, uint32_t len)
          * reads failed and its scope reticle sampled the frame buffer's
          * leftover bytes. */
         if (g_vm->host_page > NC_PAGE) {
-            /* 16 KiB 模式下整个物理宿主块的保护状态共同决定硬件权限：先解锁全块 noaccess 与 clean */
+            /* 16 KiB 模式下整个物理宿主块的保护状态共同决定硬件权限：仅对命中页保留写偏移与写意图 */
             const uint32_t hp = g_vm->host_page;
-            const uint32_t spa = pa & ~(hp - 1u);
-            for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
-                stale_open(q, true);
+            const uint32_t blk_pa = pa & ~(hp - 1u);
+            const uint32_t seg_va = va > a ? va : a;
+            const uint64_t end64 = (uint64_t)va + len;
+            const uint64_t pg_end = (uint64_t)a + NC_PAGE;
+            const uint32_t seg_end = (uint32_t)(end64 < pg_end ? end64 : pg_end);
+            const uint32_t exact_pa = pa + (seg_va - a);
+            const uint32_t seg_len = seg_end > seg_va ? seg_end - seg_va : 1u;
+            for (uint32_t q = blk_pa; q < blk_pa + hp && q < g_vm->ram_size; q += NC_PAGE) {
+                const bool hit = q == pa;
+                stale_open(q, hit);
                 if (g_vm->wp[q / NC_PAGE] == NC_WP_CLEAN) {
-                    first_write(q, NC_PAGE);
+                    first_write(hit ? exact_pa : q, hit ? seg_len : NC_PAGE);
                 } else if (g_vm->wp[q / NC_PAGE] == NC_WP_WRITTEN) {
                     make_dirty(q);
                 }
@@ -554,9 +561,9 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
             if (!nbr16k_is_hot(pa) && nc_ram_emulate(g_vm, info, ucontext, guest_stored)) {
                 return true;
             }
-            /* 安全网：超过伪共享热点阈值或当前指令不可仿真时，提前解锁同块所有 noaccess 子页 */
+            /* 安全网：超过伪共享热点阈值或当前指令不可仿真时，以只读语义提前解锁同块 noaccess 邻居 */
             for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
-                stale_open(q, nc_cpu_fault_is_write(ucontext));
+                stale_open(q, false);
             }
             return true;
         }
@@ -570,7 +577,7 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
         if (!nc_vm_host_page_has_wp(g_vm, pa)) {
             static unsigned s_logged;
             if (s_logged++ < 8) {
-                nc_log("hakuX-native-watch", "write fault at guest %08x (pa %08x), a page tracking "
+                nc_log("haku-based-mac-native-watch", "write fault at guest %08x (pa %08x), a page tracking "
                        "doesn't hold protected", (uint32_t)guest, pa);
             }
             return false;
@@ -579,10 +586,11 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
         if (all_views < 0) {
             all_views = getenv("NC_WP_ALL_VIEWS") != NULL;
         }
+        const uint32_t fault_page = pa & ~(NC_PAGE - 1u);
         for (uint32_t q = spa; q < spa + hp && q < g_vm->ram_size; q += NC_PAGE) {
             if (__atomic_load_n(&g_vm->wp[q / NC_PAGE], __ATOMIC_ACQUIRE) == NC_WP_CLEAN) {
                 dirty_sample(q);
-                hle_mem_first_write(q, NC_PAGE);
+                hle_mem_first_write(q == fault_page ? pa : q, q == fault_page ? 4u : NC_PAGE);
             }
         }
         nc_vm_open_host_view(g_vm, pa, info->si_addr, all_views != 0);
@@ -612,7 +620,7 @@ bool nc_hle_dirty_fault(const siginfo_t *info, void *ucontext)
          * code pages), or tracking lost the page (a crash follows) */
         static unsigned s_logged;
         if (s_logged++ < 8) {
-            nc_log("hakuX-native-watch", "write fault at guest %08x (pa %08x), a page tracking "
+            nc_log("haku-based-mac-native-watch", "write fault at guest %08x (pa %08x), a page tracking "
                    "doesn't hold protected", (uint32_t)guest, pa);
         }
         return false;

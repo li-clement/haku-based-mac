@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>hakuX</string>
+    <string>haku-based-mac</string>
     <key>CFBundleExecutable</key>
-    <string>hakux_mac</string>
+    <string>haku-based-mac</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.rfandango.hakux</string>
+    <string>io.github.liclement.haku-based-mac</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>hakuX</string>
+    <string>haku-based-mac</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

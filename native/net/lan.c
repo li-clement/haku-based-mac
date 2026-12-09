@@ -1,5 +1,5 @@
 /*
- * hakuX native core — the LAN backend (net=lan): the console's Ethernet on a
+ * haku-based-mac native core — the LAN backend (net=lan): the console's Ethernet on a
  * UDP socket, one frame a datagram (as xemu's UDP tunnel carries them), so
  * the consoles on a local network form one Ethernet segment (system link).
  *
@@ -54,7 +54,7 @@ static bool lan_init(void)
     const NcNetConfig *c = nc_net_config();
     g_lan.fd = nc_socket_dgram_nonblock();
     if (g_lan.fd < 0) {
-        nc_log("hakuX-native-net", "lan: socket: %s", strerror(errno));
+        nc_log("haku-based-mac-native-net", "lan: socket: %s", strerror(errno));
         return false;
     }
     const int one = 1;
@@ -64,7 +64,7 @@ static bool lan_init(void)
     setsockopt(g_lan.fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
     struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(c->lan_port), .sin_addr.s_addr = INADDR_ANY };
     if (bind(g_lan.fd, (struct sockaddr *)&me, sizeof(me)) != 0) {
-        nc_log("hakuX-native-net", "lan: port %u: %s", c->lan_port, strerror(errno));
+        nc_log("haku-based-mac-native-net", "lan: port %u: %s", c->lan_port, strerror(errno));
         close(g_lan.fd);
         g_lan.fd = -1;
         return false;
@@ -73,7 +73,7 @@ static bool lan_init(void)
                                         .sin_addr.s_addr = c->lan_bcast ? c->lan_bcast : INADDR_BROADCAST };
     char b[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &g_lan.bcast.sin_addr, b, sizeof(b));
-    nc_log("hakuX-native-net", "lan: UDP port %u, broadcast to %s (/%d), %u peers named", c->lan_port, b,
+    nc_log("haku-based-mac-native-net", "lan: UDP port %u, broadcast to %s (/%d), %u peers named", c->lan_port, b,
            __builtin_popcount(ntohl(c->lan_mask)), c->npeers);
     return true;
 }
@@ -83,7 +83,7 @@ static void send_to(const struct sockaddr_in *to, const uint8_t *frame, size_t l
     if (sendto(g_lan.fd, frame, len, 0, (const struct sockaddr *)to, sizeof(*to)) < 0 && errno != EAGAIN) {
         static unsigned s_logged;
         if (s_logged++ < 8) {
-            nc_log("hakuX-native-net", "lan: send: %s", strerror(errno));
+            nc_log("haku-based-mac-native-net", "lan: send: %s", strerror(errno));
         }
     }
 }
@@ -129,6 +129,7 @@ static void hello(void)
     memcpy(f + 6, g_lan.own, 6);
     f[12] = HELLO_TYPE >> 8;
     f[13] = HELLO_TYPE & 0xff;
+    /* 保留原上游 hakuX 局域网发现魔数，确保跨平台 System Link 联机握手兼容 */
     memcpy(f + 14, "hakuX hello", 11);
     to_peers(f, sizeof(f));
     g_lan.hello = time(NULL);
@@ -137,7 +138,7 @@ static void hello(void)
 static bool is_hello(const uint8_t *frame, size_t len)
 {
     return len >= 25 && frame[12] == (HELLO_TYPE >> 8) && frame[13] == (HELLO_TYPE & 0xff) &&
-           !memcmp(frame + 14, "hakuX hello", 11);
+           !memcmp(frame + 14, "hakuX hello", 11); /* 与上游 hakuX 握手魔数保持兼容 */
 }
 
 static Station *station(const uint8_t *mac)
@@ -164,7 +165,7 @@ static bool own(const uint8_t *frame)
         memcpy(g_lan.own, frame + 6, 6);
     }
     g_lan.own_known = true;
-    nc_log("hakuX-native-net", "lan: this console is %02x:%02x:%02x:%02x:%02x:%02x", g_lan.own[0], g_lan.own[1],
+    nc_log("haku-based-mac-native-net", "lan: this console is %02x:%02x:%02x:%02x:%02x:%02x", g_lan.own[0], g_lan.own[1],
            g_lan.own[2], g_lan.own[3], g_lan.own[4], g_lan.own[5]);
     return true;
 }
@@ -199,7 +200,7 @@ static void learn(const uint8_t *mac, const struct sockaddr_in *from)
             if (s->at.sin_addr.s_addr != from->sin_addr.s_addr || s->at.sin_port != from->sin_port) {
                 char a[INET_ADDRSTRLEN];
                 inet_ntop(AF_INET, &from->sin_addr, a, sizeof(a));
-                nc_log("hakuX-native-net", "lan: %02x:%02x:%02x:%02x:%02x:%02x now at %s:%u", mac[0], mac[1], mac[2],
+                nc_log("haku-based-mac-native-net", "lan: %02x:%02x:%02x:%02x:%02x:%02x now at %s:%u", mac[0], mac[1], mac[2],
                        mac[3], mac[4], mac[5], a, ntohs(from->sin_port));
             }
             s->at = *from;
@@ -221,7 +222,7 @@ static void learn(const uint8_t *mac, const struct sockaddr_in *from)
     s->remote = remote;
     char a[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &from->sin_addr, a, sizeof(a));
-    nc_log("hakuX-native-net", "lan: console %02x:%02x:%02x:%02x:%02x:%02x at %s:%u%s", mac[0], mac[1], mac[2], mac[3],
+    nc_log("haku-based-mac-native-net", "lan: console %02x:%02x:%02x:%02x:%02x:%02x at %s:%u%s", mac[0], mac[1], mac[2], mac[3],
            mac[4], mac[5], a, ntohs(from->sin_port), remote ? " (outside the local network)" : "");
 }
 
@@ -262,7 +263,7 @@ static void twin(const struct sockaddr_in *from)
     s_told = from->sin_addr.s_addr;
     char a[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &from->sin_addr, a, sizeof(a));
-    nc_log("hakuX-native-net", "lan: the console at %s has this one's MAC (its EEPROM a copy of this one's): "
+    nc_log("haku-based-mac-native-net", "lan: the console at %s has this one's MAC (its EEPROM a copy of this one's): "
            "they can't see each other", a);
     nc_net_twin(from->sin_addr.s_addr);     /* the app says so */
 }

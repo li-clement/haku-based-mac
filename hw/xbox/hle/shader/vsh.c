@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — NV2A vertex program -> GLSL (pure). See vsh.h.
+ * haku-based-mac HLE GPU — NV2A vertex program -> GLSL (pure). See vsh.h.
  *
  * Semantics follow NV_vertex_program1_1 plus the NV2A rules games rely on:
  * - a MAC and an ILU operation in one slot read their operands before
@@ -95,12 +95,13 @@ static void op_expr(Buf *b, const Nv2aVshOperation *o)
     case NV2AOP_MAD:
         put(b, "(mulz("); I(0); put(b, ", "); I(1); put(b, ") + "); I(2); put(b, ")");
         break;
-    case NV2AOP_DP3: put(b, "vec4(dot(("); I(0); put(b, ").xyz, ("); I(1); put(b, ").xyz))");
+    /* 使用单次舍入点积（与 NV2A 硬件一致，见 ff.h HLE_NVDOT_GLSL） */
+    case NV2AOP_DP3: put(b, "vec4(nvdot(vec4(("); I(0); put(b, ").xyz, 0.0), vec4(("); I(1);
+        put(b, ").xyz, 0.0)))");
         break;
-    case NV2AOP_DP4: put(b, "vec4(dot("); I(0); put(b, ", "); I(1); put(b, "))"); break;
+    case NV2AOP_DP4: put(b, "vec4(nvdot("); I(0); put(b, ", "); I(1); put(b, "))"); break;
     case NV2AOP_DPH:
-        put(b, "vec4(dot(("); I(0); put(b, ").xyz, ("); I(1); put(b, ").xyz) + ("); I(1);
-        put(b, ").w)");
+        put(b, "vec4(nvdot(vec4(("); I(0); put(b, ").xyz, 1.0), "); I(1); put(b, "))");
         break;
     case NV2AOP_DST:
         put(b, "dst4("); I(0); put(b, ", "); I(1); put(b, ")");
@@ -163,6 +164,7 @@ static void out_write(Buf *b, const Nv2aVshOutput *o, const char *val, bool *fog
 }
 
 static const char k_lib[] =
+    HLE_NVDOT_GLSL
     "vec4 mulz(vec4 a, vec4 b) {\n"
     "  vec4 r = a * b;\n"
     "  vec4 z = vec4(equal(a, vec4(0.0))) + vec4(equal(b, vec4(0.0)));\n"
@@ -351,9 +353,9 @@ static void tail(Buf *bp, const HleVshKey *k, bool fogw)
      * must not clip the primitive (Forza's sky dome past the far plane, its
      * minimap at z far below 0), so the clip z only keeps w >= 0. */
     if (!k->wbuf && !k->zfree) {
-        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN"));
+        put(&b, HLE_ZNORM_GLSL("oPos.z", "zN") HLE_ZCLIP_GLSL("zN", "w", "zC"));
     }
-    put(&b, "  gl_Position = vec4(ndc * w, %s, w);\n", k->wbuf || k->zfree ? "0.0" : "zN * w");
+    put(&b, "  gl_Position = vec4(ndc * w, %s, w);\n", k->wbuf || k->zfree ? "0.0" : "zC");
     if (k->zclamp && g_hle_glsl_zclamp) {
         put(&b, HLE_ZCLAMP_GLSL);
     }

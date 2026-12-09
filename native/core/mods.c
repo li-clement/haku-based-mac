@@ -1,5 +1,5 @@
 /*
- * hakuX native core — mods and cheats (mods.h).
+ * haku-based-mac native core — mods and cheats (mods.h).
  */
 #include "native/core/mods.h"
 
@@ -106,6 +106,9 @@ static unsigned hex_bytes(const char *s, uint8_t *out, unsigned cap, const char 
     *end = s;
     return n;
 }
+
+/* 单条补丁允许修改的最大字节数（用于长模式串替换，如宽屏数据库最大 337 字节） */
+#define MOD_PATCH_MAX 512
 
 /* The patches of the mods on (applied) and off, for memory a savestate
  * brings back (it holds the code as it was saved, with the mods of then):
@@ -225,17 +228,17 @@ static void patch_update(NcDisc *disc, const char *xbe, const char *mod, uint32_
     char host[320];
     HleXbeInfo x;
     uint32_t off;
-    uint8_t cur[256];
+    uint8_t cur[MOD_PATCH_MAX];
     if (!update_host(disc, xbe, host, sizeof(host))) {
-        nc_log("hakuX-native-mods", "%s: [%s] %08x: no title update installed", mod, xbe, va);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: no title update installed", mod, xbe, va);
     } else if (!host_xbe_info(host, &x)) {
-        nc_log("hakuX-native-mods", "%s: [%s] isn't an XBE", mod, xbe);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] isn't an XBE", mod, xbe);
     } else if (!xbe_offset(&x, va, nnew, &off) || !host_read(host, off, cur, nnew)) {
-        nc_log("hakuX-native-mods", "%s: [%s] %08x: not in the XBE's file", mod, xbe, va);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: not in the XBE's file", mod, xbe, va);
     } else if (!on) {
         remember(&g_mp, &g_nmp, xbe, va, cur, neu, nnew, false);
     } else if (nold && memcmp(cur, old, nold)) {
-        nc_log("hakuX-native-mods", "%s: [%s] %08x: other bytes there, skipped", mod, xbe, va);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: other bytes there, skipped", mod, xbe, va);
     } else if (g_nhp < MAX_HOST_PATCHES && (g_hp[g_nhp].bytes = malloc(nnew))) {
         HostPatch *p = &g_hp[g_nhp++];
         snprintf(p->host, sizeof(p->host), "%s", host);
@@ -243,7 +246,7 @@ static void patch_update(NcDisc *disc, const char *xbe, const char *mod, uint32_
         p->len = nnew;
         memcpy(p->bytes, neu, nnew);
         remember(&g_mp, &g_nmp, xbe, va, cur, neu, nnew, true);
-        nc_log("hakuX-native-mods", "%s: [%s] %08x: %u bytes", mod, xbe, va, nnew);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: %u bytes", mod, xbe, va, nnew);
     }
 }
 
@@ -256,7 +259,7 @@ static void patch(NcDisc *disc, const char *xbe, const char *mod, const char *li
     while (*colon == ' ') {
         colon++;
     }
-    uint8_t old[256], neu[256];
+    uint8_t old[MOD_PATCH_MAX], neu[MOD_PATCH_MAX];
     const char *p = colon;
     unsigned nold = 0, nnew = 0;
     if (*colon == ':') {
@@ -276,28 +279,28 @@ static void patch(NcDisc *disc, const char *xbe, const char *mod, const char *li
     HleXbeInfo x;
     uint32_t off;
     if (*colon != ':' || !nnew || (nold && nold != nnew) || (*p && *p != '#')) {
-        nc_log("hakuX-native-mods", "%s: [%s] \"%s\": not a patch", mod, xbe, line);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] \"%s\": not a patch", mod, xbe, line);
     } else if (is_update(xbe)) {
         patch_update(disc, xbe, mod, va, old, nold, neu, nnew, on);
     } else if (!xbe_info(disc, xbe, &x)) {
-        nc_log("hakuX-native-mods", "%s: [%s] isn't an XBE on the disc", mod, xbe);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] isn't an XBE on the disc", mod, xbe);
     } else if (!xbe_offset(&x, va, nnew, &off)) {
-        nc_log("hakuX-native-mods", "%s: [%s] %08x: not in the XBE's file", mod, xbe, va);
+        nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: not in the XBE's file", mod, xbe, va);
     } else if (!on) {
         NcDiscFile f;
-        uint8_t orig[256];
+        uint8_t orig[MOD_PATCH_MAX];
         if (nc_disc_find_orig(disc, xbe, &f) && nc_disc_read_orig(disc, &f, off, orig, nnew)) {
             remember(&g_mp, &g_nmp, xbe, va, orig, neu, nnew, false);
         }
     } else {
         NcDiscFile f;
-        uint8_t cur[256];
+        uint8_t cur[MOD_PATCH_MAX];
         if (!nc_disc_find(disc, xbe, &f) || !nc_disc_read(disc, &f, off, cur, nnew) ||
             (nold && memcmp(cur, old, nold))) {
-            nc_log("hakuX-native-mods", "%s: [%s] %08x: other bytes there, skipped", mod, xbe, va);
+            nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: other bytes there, skipped", mod, xbe, va);
         } else if (nc_disc_overlay_patch(disc, xbe, off, neu, nnew)) {
             remember(&g_mp, &g_nmp, xbe, va, cur, neu, nnew, true);
-            nc_log("hakuX-native-mods", "%s: [%s] %08x: %u bytes", mod, xbe, va, nnew);
+            nc_log("haku-based-mac-native-mods", "%s: [%s] %08x: %u bytes", mod, xbe, va, nnew);
         }
     }
 }
@@ -333,7 +336,7 @@ static bool same_patch(const MemPatch *a, const MemPatch *b)
  * where it holds the mod's. */
 static bool flip(const MemPatch *p, bool on)
 {
-    uint8_t cur[256];
+    uint8_t cur[MOD_PATCH_MAX];
     const uint8_t *from = on ? p->old : p->neu, *to = on ? p->neu : p->old;
     return mem_read(NULL, p->va, cur, p->n) && !memcmp(cur, from, p->n) && mem_write(NULL, p->va, to, p->n);
 }
@@ -391,7 +394,7 @@ static bool header_as_now(const char *image_path, bool *any)
     *any = false;
     for (unsigned i = 0; i < g_nmp; i++) {
         const MemPatch *p = &g_mp[i];
-        uint8_t cur[256];
+        uint8_t cur[MOD_PATCH_MAX];
         if (p->on && of_image(p, image_path) && in_header(p)) {
             *any = true;
             if (!mem_read(NULL, p->va, cur, p->n) || memcmp(cur, p->neu, p->n)) {
@@ -472,7 +475,7 @@ void nc_mods_after_load(NcKernel *k, const char *image_path)
         }
     }
     if (done || undone || kept || cleared || freed) {
-        nc_log("hakuX-native-mods", "savestate %s: %u XBE patches applied to its memory, %u of %s taken back, "
+        nc_log("haku-based-mac-native-mods", "savestate %s: %u XBE patches applied to its memory, %u of %s taken back, "
                "%u left as they were; header page: %u bytes cleared, %u KiB its code allocated freed",
                g_have_saved ? "made with other mods" : "from before its mods were saved", done, undone,
                g_have_saved ? "its mods" : "mods off", kept, cleared, freed >> 10);
@@ -500,10 +503,10 @@ void nc_mods_install(NcDisc *disc)
     }
     FILE *fp = fopen(g_manifest, "r");
     if (!fp) {
-        nc_log("hakuX-native-mods", "no manifest at %s", g_manifest);
+        nc_log("haku-based-mac-native-mods", "no manifest at %s", g_manifest);
         return;
     }
-    char line[1024];
+    static char line[MOD_PATCH_MAX * 6 + 512];
     unsigned files = 0, bad = 0, lines = 0;
     bool sealed = false, have_cheat = false;
     while (fgets(line, sizeof(line), fp)) {
@@ -513,7 +516,7 @@ void nc_mods_install(NcDisc *disc)
         if (!strcmp(kind, "refresh")) {
             const unsigned hz = (unsigned)atoi(s);
             nc_dev_nv2a_vblank_multiply((hz + 30) / 60);
-            nc_log("hakuX-native-mods", "vblank at %u Hz for a 60 Hz mode", (hz + 30) / 60 * 60);
+            nc_log("haku-based-mac-native-mods", "vblank at %u Hz for a 60 Hz mode", (hz + 30) / 60 * 60);
             continue;
         }
         if (!strcmp(kind, "file")) {
@@ -521,7 +524,7 @@ void nc_mods_install(NcDisc *disc)
             if (nc_disc_overlay_file(disc, path, s)) {
                 files++;
             } else {
-                nc_log("hakuX-native-mods", "file %s from %s: can't be used", path, s);
+                nc_log("haku-based-mac-native-mods", "file %s from %s: can't be used", path, s);
             }
             continue;
         }
@@ -540,7 +543,7 @@ void nc_mods_install(NcDisc *disc)
             lines++;
             if (!nc_cheat_line(s, err, sizeof(err))) {
                 bad++;
-                nc_log("hakuX-native-mods", "cheat %s: \"%s\": %s", nc_cheat_name((int)nc_cheat_count() - 1), s,
+                nc_log("haku-based-mac-native-mods", "cheat %s: \"%s\": %s", nc_cheat_name((int)nc_cheat_count() - 1), s,
                        err);
             }
         }
@@ -553,7 +556,7 @@ void nc_mods_install(NcDisc *disc)
     for (unsigned i = 0; i < nc_cheat_count(); i++) {
         on += nc_cheat_on((int)i);
     }
-    nc_log("hakuX-native-mods", "%u files over the disc; %u cheats (%u on), %u code lines (%u bad)", files,
+    nc_log("haku-based-mac-native-mods", "%u files over the disc; %u cheats (%u on), %u code lines (%u bad)", files,
            nc_cheat_count(), on, lines, bad);
 }
 
@@ -630,7 +633,7 @@ void nc_mods_poll(void)
     for (unsigned i = 0; i < nc_cheat_count(); i++) {
         if (!g_logged[i] && nc_cheat_misses((int)i)) {
             g_logged[i] = true;
-            nc_log("hakuX-native-mods", "cheat %s: an address isn't mapped (yet): its line skipped",
+            nc_log("haku-based-mac-native-mods", "cheat %s: an address isn't mapped (yet): its line skipped",
                    nc_cheat_name((int)i));
         }
     }
@@ -681,7 +684,7 @@ bool nc_mods_state_load(NcRd *r, unsigned v)
         NcModsPatch rec = {{0}};
         nc_rec_get(r, &nc_rec_NcModsPatch, &rec, v);
         rec.xbe[sizeof(rec.xbe) - 1] = 0;
-        const uint8_t *old = rec.n && rec.n <= 256 ? nc_rd_ptr(r, rec.n) : NULL;
+        const uint8_t *old = rec.n && rec.n <= MOD_PATCH_MAX ? nc_rd_ptr(r, rec.n) : NULL;
         const uint8_t *neu = old ? nc_rd_ptr(r, rec.n) : NULL;
         if (!neu) {
             return false;

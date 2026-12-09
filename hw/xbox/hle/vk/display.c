@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — the display images (display.h): device-local RGBA8 images
+ * haku-based-mac HLE GPU — the display images (display.h): device-local RGBA8 images
  * the render thread writes at its swaps (top row first) and the window's
  * presenter (vk/swapchain.c) samples.
  */
@@ -11,7 +11,7 @@
 
 #define T (g_hvk.t)
 
-enum { SLOT_FREE = 0, SLOT_PENDING, SLOT_READY, SLOT_FRONT };
+enum { SLOT_FREE = 0, SLOT_WRITING, SLOT_PENDING, SLOT_READY, SLOT_FRONT };
 
 typedef struct HleDispSlot {
     VkImage img;
@@ -33,6 +33,7 @@ static struct {
     HleDispStats st;
     bool present_late;          /* hle_disp_present_late */
     uint32_t want;              /* ... the latest swap presented before it was written */
+    uint64_t completed;         /* 已完成的渲染 timeline 序号 */
 } g_disp;
 
 static void slot_free_vk(HleDispSlot *s)
@@ -116,7 +117,7 @@ int hle_disp_init(uint32_t w, uint32_t h)
     int ok = 0;
     for (int i = 0; i < HLE_DISP_SLOTS; i++) {
         if (!slot_create(&g_disp.s[i], w, h)) {
-            hle_log("hakuX-hle-back", "display slot %d %ux%u failed", i, w, h);
+            hle_log("haku-based-mac-hle-back", "display slot %d %ux%u failed", i, w, h);
             ok = -1;
         }
     }
@@ -126,11 +127,11 @@ int hle_disp_init(uint32_t w, uint32_t h)
         for (int i = 0; i < HLE_DISP_SLOTS; i++) {
             slot_free_vk(&g_disp.s[i]);
         }
-        hle_log("hakuX-hle-back", "display disabled: slot creation failed");
+        hle_log("haku-based-mac-hle-back", "display disabled: slot creation failed");
     }
     hle_mutex_unlock(&g_disp.lock);
     hle_mutex_unlock(&g_disp.use);
-    hle_log("hakuX-hle-back", "display %ux%u gen %u (%d slots)", w, h, g_disp.gen, HLE_DISP_SLOTS);
+    hle_log("haku-based-mac-hle-back", "display %ux%u gen %u (%d slots)", w, h, g_disp.gen, HLE_DISP_SLOTS);
     return ok;
 }
 
@@ -167,7 +168,8 @@ static void to_front(int i, uint32_t swap_id)
     for (int j = 0; j < HLE_DISP_SLOTS; j++) {
         HleDispSlot *o = &g_disp.s[j];
         if (j != i && (o->state == SLOT_FRONT ||
-                       (o->state != SLOT_FREE && o->swap_id < swap_id))) {
+                       (o->state != SLOT_FREE && o->state != SLOT_WRITING &&
+                        o->swap_id < swap_id))) {
             if (o->state != SLOT_FRONT) {
                 g_disp.st.dropped++;
             }
@@ -236,20 +238,54 @@ int hle_disp_begin_write(uint32_t swap_id, uint64_t value)
     }
     if (pick >= 0) {
         HleDispSlot *s = &g_disp.s[pick];
-        s->state = SLOT_PENDING;          /* reserved: nobody else picks it */
+        /* 两阶段发布第一阶段：先独占为 SLOT_WRITING，待 vkQueueSubmit2 提交后再正式发布 */
+        s->state = SLOT_WRITING;
         s->swap_id = swap_id;
         hle_hitch_frame(swap_id, HLE_FR_WRITE);
         s->value = value;
         g_disp.st.written++;
-        if (g_disp.present_late && swap_id <= g_disp.want) {
-            to_front(pick, swap_id);      /* presented already */
-        }
     } else if (s_none++ < 8) {
-        hle_log("hakuX-hle-back", "display: no free slot for swap %u (frame skipped)",
+        hle_log("haku-based-mac-hle-back", "display: no free slot for swap %u (frame skipped)",
                 swap_id);
     }
     hle_mutex_unlock(&g_disp.lock);
     return pick;
+}
+
+void hle_disp_commit_write(int slot)
+{
+    if (!g_disp.inited || slot < 0 || slot >= HLE_DISP_SLOTS) {
+        return;
+    }
+    hle_mutex_lock(&g_disp.lock);
+    HleDispSlot *s = &g_disp.s[slot];
+    if (s->state == SLOT_WRITING) {
+        /* 已在队列中提交：按完成序号转入 READY 或 PENDING，必要时立刻执行延迟上屏 */
+        if (s->value <= g_disp.completed) {
+            s->state = SLOT_READY;
+            hle_hitch_frame(s->swap_id, HLE_FR_READY);
+        } else {
+            s->state = SLOT_PENDING;
+        }
+        if (g_disp.present_late && s->swap_id <= g_disp.want) {
+            to_front(slot, s->swap_id);
+        }
+        hle_cond_broadcast(&g_disp.cond);
+    }
+    hle_mutex_unlock(&g_disp.lock);
+}
+
+void hle_disp_abort_write(int slot)
+{
+    if (!g_disp.inited || slot < 0 || slot >= HLE_DISP_SLOTS) {
+        return;
+    }
+    hle_mutex_lock(&g_disp.lock);
+    if (g_disp.s[slot].state == SLOT_WRITING) {
+        g_disp.s[slot].state = SLOT_FREE;
+        hle_cond_broadcast(&g_disp.cond);
+    }
+    hle_mutex_unlock(&g_disp.lock);
 }
 
 void hle_disp_on_complete(uint64_t completed)
@@ -258,6 +294,9 @@ void hle_disp_on_complete(uint64_t completed)
         return;
     }
     hle_mutex_lock(&g_disp.lock);
+    if (completed > g_disp.completed) {
+        g_disp.completed = completed;
+    }
     for (int i = 0; i < HLE_DISP_SLOTS; i++) {
         if (g_disp.s[i].state == SLOT_PENDING && g_disp.s[i].value <= completed) {
             g_disp.s[i].state = SLOT_READY;
@@ -284,7 +323,7 @@ bool hle_disp_present(uint32_t swap_id)
     hle_mutex_lock(&g_disp.lock);
     for (int i = 0; i < HLE_DISP_SLOTS; i++) {
         HleDispSlot *s = &g_disp.s[i];
-        if (s->state != SLOT_FREE && s->swap_id == swap_id) {
+        if (s->state != SLOT_FREE && s->state != SLOT_WRITING && s->swap_id == swap_id) {
             to_front(i, swap_id);
             found = true;
             break;

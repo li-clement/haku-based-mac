@@ -1,8 +1,8 @@
-# hakuX macOS 原生桌面前端 (hakux_mac)：基于静态链接 SDL3 + CAMetalLayer + CVDisplayLink。
+# haku-based-mac 原生桌面前端 (haku-based-mac)：基于静态链接 SDL3 + CAMetalLayer + CVDisplayLink。
 
 set(NC_SDL3 "${NC_DEPS}/SDL3")
 if(NOT EXISTS "${NC_SDL3}/CMakeLists.txt")
-  message(STATUS "hakux_mac: 未找到 SDL3 (${NC_SDL3})，跳过 macOS 桌面前端目标")
+  message(STATUS "haku-based-mac: 未找到 SDL3 (${NC_SDL3})，跳过 macOS 桌面前端目标")
   return()
 endif()
 
@@ -36,18 +36,21 @@ set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 add_subdirectory("${NC_SDL3}" "${CMAKE_BINARY_DIR}/sdl3-mac" EXCLUDE_FROM_ALL)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION "${_nc_saved_ipo}")
 
-add_executable(hakux_mac
+add_executable(haku_based_mac
   "${CMAKE_CURRENT_SOURCE_DIR}/app/mac_main.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/mac_menu.m"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/mac_cheats.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/cheat_text.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync.c"
 )
+set_target_properties(haku_based_mac PROPERTIES OUTPUT_NAME "haku-based-mac")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/app/mac_menu.m"
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_link_libraries(hakux_mac PRIVATE
-  hakux_native
-  hakux_hle
-  hakux_apu
+target_link_libraries(haku_based_mac PRIVATE
+  haku_based_mac_native
+  haku_based_mac_hle
+  haku_based_mac_apu
   nc_slirp
   z
   SDL3::SDL3-static
@@ -56,15 +59,15 @@ target_link_libraries(hakux_mac PRIVATE
   "-framework CoreVideo"
   "-framework CoreGraphics"
 )
-target_compile_options(hakux_mac PRIVATE -Wall -Wno-unused-parameter)
+target_compile_options(haku_based_mac PRIVATE -Wall -Wno-unused-parameter)
 
-# 生成自包含 macOS 应用包 target (hakuX.app)
-add_custom_target(hakux_app
+# 生成自包含 macOS 应用包 target (haku-based-mac.app)
+add_custom_target(haku_based_mac_app
   COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/cmake/package_mac_app.sh"
-    "$<TARGET_FILE:hakux_mac>"
-    "${CMAKE_BINARY_DIR}/hakuX.app"
+    "$<TARGET_FILE:haku_based_mac>"
+    "${CMAKE_BINARY_DIR}/haku-based-mac.app"
     "${NC_REPO}"
-  DEPENDS hakux_mac "${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist"
-  COMMENT "正在打包独立 macOS 应用 hakuX.app"
+  DEPENDS haku_based_mac "${CMAKE_CURRENT_SOURCE_DIR}/app/Info.plist"
+  COMMENT "正在打包独立 macOS 应用 haku-based-mac.app"
   VERBATIM
 )

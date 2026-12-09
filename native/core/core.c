@@ -1,5 +1,5 @@
 /*
- * hakuX native core — boot and run a title.
+ * haku-based-mac native core — boot and run a title.
  */
 #include "native/core/core.h"
 #include "native/compat/sigctx.h"
@@ -8,6 +8,7 @@
 #include "native/hle/hle_native.h"
 #include "native/core/mmio.h"
 #include "native/core/mods.h"
+#include "native/core/xcheat.h"
 #include "native/net/net.h"
 #include "native/state/save.h"
 
@@ -87,11 +88,11 @@ static bool title_update(const NcDisc *disc, const char *path, char *out, size_t
         fclose(fp);
     }
     if (!read || !xbe_title(u, sizeof(u), &utid, &uver) || utid != tid || uver < ver) {
-        nc_log("hakuX-native-frontier", "title update %s: not this title's newer version (title %08x version %x, "
+        nc_log("haku-based-mac-native-frontier", "title update %s: not this title's newer version (title %08x version %x, "
                "the disc's %08x %x): the disc's boots", out, read ? utid : 0, read ? uver : 0, tid, ver);
         return false;
     }
-    nc_log("hakuX-native-frontier", "title update: %s (version %x, the disc's %x) boots for %s", out, uver, ver, path);
+    nc_log("haku-based-mac-native-frontier", "title update: %s (version %x, the disc's %x) boots for %s", out, uver, ver, path);
     return true;
 }
 
@@ -161,7 +162,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
             snprintf(xbe_path, sizeof(xbe_path), "%s", info.xbe_path);
             snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", info.xbe_path);
         }
-        nc_log("hakuX-native-frontier", "savestate: booting %s for %s", xbe_path, g_loadstate);
+        nc_log("haku-based-mac-native-frontier", "savestate: booting %s for %s", xbe_path, g_loadstate);
     } else if (g_relaunch) {
         char file[512];
         nc_kernel_relaunch_file(file, sizeof(file));
@@ -173,13 +174,13 @@ bool nc_core_boot(NcCore *c, int disc_fd)
         }
         if (have_page && nc_kernel_launch_xbe(page, xbe_path, sizeof(xbe_path))) {
             snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", xbe_path);
-            nc_log("hakuX-native-frontier", "relaunch: %s (launch type %u)", c->kernel.image_path,
+            nc_log("haku-based-mac-native-frontier", "relaunch: %s (launch type %u)", c->kernel.image_path,
                    *(const uint32_t *)page);
         } else {
             have_page = false;
             snprintf(xbe_path, sizeof(xbe_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "\\default.xbe");
             snprintf(c->kernel.image_path, sizeof(c->kernel.image_path), "%s", g_dashboard ? NC_DASHBOARD_PATH : "");
-            nc_log("hakuX-native-frontier", "relaunch: no launch data page, booting %s", xbe_path);
+            nc_log("haku-based-mac-native-frontier", "relaunch: no launch data page, booting %s", xbe_path);
         }
     }
     /* a disc XBE with a title update installed: the update (a savestate's
@@ -196,7 +197,7 @@ bool nc_core_boot(NcCore *c, int disc_fd)
                                "the hard disk's C: drive.");
         }
         const char *name = strrchr(xbe_path, '\\');
-        snprintf(why, sizeof(why), "The game's program (%s) can't be loaded: it's damaged, or hakuX doesn't support "
+        snprintf(why, sizeof(why), "The game's program (%s) can't be loaded: it's damaged, or haku-based-mac doesn't support "
                  "it yet.", name ? name + 1 : xbe_path);
         return boot_failed(why);
     }
@@ -225,11 +226,15 @@ bool nc_core_boot(NcCore *c, int disc_fd)
     if (c->xbe.stack_commit > stack) {
         stack = nc_align_up(c->xbe.stack_commit, NC_PAGE);
     }
-    g_boot = nc_kernel_boot_thread(&c->kernel, c->cpu, c->xbe.info.entry, stack);
+    /* 在游戏入口之前运行已选定的 Trainer 金手指（即时读档除外，内存已有当时状态） */
+    const uint32_t start = g_loadstate[0]
+                               ? c->xbe.info.entry
+                               : nc_xcheat_install(&c->kernel, &c->vm, c->xbe.info.entry, c->xbe.info.title_id);
+    g_boot = nc_kernel_boot_thread(&c->kernel, c->cpu, start, stack);
     if (!g_boot) {
         return boot_failed("The emulated CPU couldn't start.");
     }
-    nc_log("hakuX-native-frontier", "stage S1 entry %08x, stack %08x-%08x, fs %08x",
+    nc_log("haku-based-mac-native-frontier", "stage S1 entry %08x, stack %08x-%08x, fs %08x",
            c->xbe.info.entry, g_boot->stack_limit, g_boot->stack_base, c->kernel.kpcr_va);
 
     /* The HLE GPU layer: its hooks come from the title's signature scan. */
@@ -265,16 +270,16 @@ void nc_core_run(NcCore *c)
     nc_cpu_run(c->cpu, start ? start : &g_boot->ctx);
     const NcKernel *k = &c->kernel;
     if (k->stop) {
-        nc_log("hakuX-native-frontier", "stop: %s", k->stop_reason);
+        nc_log("haku-based-mac-native-frontier", "stop: %s", k->stop_reason);
     } else {
-        nc_log("hakuX-native-frontier", "stop: guest executed HLT");
+        nc_log("haku-based-mac-native-frontier", "stop: guest executed HLT");
     }
     unsigned threads = 0;
     for (unsigned i = 0; i < NC_MAX_THREADS; i++) {
         threads += k->threads[i].state != NC_T_FREE;
     }
     const NcKExport *first = nc_kernel_export(k->first_ordinal);
-    nc_log("hakuX-native-frontier", "summary stage=%s kernel_calls=%llu first_call=%s threads=%u",
+    nc_log("haku-based-mac-native-frontier", "summary stage=%s kernel_calls=%llu first_call=%s threads=%u",
            k->first_ordinal ? "S2" : "S1", (unsigned long long)k->calls,
            first ? first->name : "-", threads);
 }
@@ -298,7 +303,7 @@ static bool fault_report(NcCore *c, uintptr_t pc, uint64_t va, const char *what)
     if (!nc_cpu_sample_pc(c->cpu, pc, &eip) || !eip) {
         return false;
     }
-    nc_log("hakuX-native-frontier", "host fault: %s at guest %08llx, eip %08x (host pc %p)", what,
+    nc_log("haku-based-mac-native-frontier", "host fault: %s at guest %08llx, eip %08x (host pc %p)", what,
            (unsigned long long)va, eip, (void *)pc);
     nc_kernel_dump_recent(-1);
     nc_kernel_dump_threads(&c->kernel, -1);
@@ -378,7 +383,7 @@ bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
         /* Doom 3 keeps a critical section at 0x00BFD88E: RtlEnterCriticalSection's
          * lock inc of its LockCount (0x00BFD89E) took the core down */
         if (__atomic_fetch_add(&g_nc_faults_unaligned, 1, __ATOMIC_RELAXED) < 4) {
-            nc_log("hakuX-native", "unaligned atomic at guest %08llx, eip %08x",
+            nc_log("haku-based-mac-native", "unaligned atomic at guest %08llx, eip %08x",
                    (unsigned long long)nc_vm_guest_of(&c->vm, info->si_addr), nc_cpu_guest_eip_at(c->cpu, pc));
         }
         return true;
@@ -410,7 +415,7 @@ bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
                         n += snprintf(fr + n, sizeof(fr) - (size_t)n, " %x:%08x", i * 4, w);
                     }
                 }
-                nc_log("hakuX-native-watch", "  esp %08x stack%s", esp, fr);
+                nc_log("haku-based-mac-native-watch", "  esp %08x stack%s", esp, fr);
             }
         }
     }
@@ -453,7 +458,7 @@ bool nc_core_fault(NcCore *c, int sig, siginfo_t *info, void *ucontext)
         return false;
     }
     if (wrapped != UINT64_MAX) {
-        nc_log("hakuX-native-frontier", "guest fault at %08x (wrapped address), eip %08x", (uint32_t)va,
+        nc_log("haku-based-mac-native-frontier", "guest fault at %08x (wrapped address), eip %08x", (uint32_t)va,
                nc_frame_eip(f));
     }
     if (!nc_kernel_page_fault(&c->kernel, f, (uint32_t)va, nc_cpu_fault_is_write(ucontext))) {

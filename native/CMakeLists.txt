@@ -1,10 +1,8 @@
-# hakuX native core (QEMU-free): FEXCore fork + reimplemented Xbox kernel.
+# haku-based-mac 原生核心 (QEMU-free)：基于 FEXCore fork 与原生重实现的 Xbox 内核。
 #
-# hakux_native is the core library; xboxrun runs a title from the command
-# line on the device (adb shell) for the frontier loop. Cross-compiled with
-# the NDK into build/native/core; the steps are in android/README.md.
+# haku_based_mac_native 为核心库；xboxrun 为命令行测试运行器。
 cmake_minimum_required(VERSION 3.20)
-project(hakux_native C CXX)
+project(haku_based_mac_native C CXX)
 if(APPLE)
   enable_language(OBJC)
 endif()
@@ -13,14 +11,12 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# ThinLTO for Release builds of everything but FEX (its own ENABLE_LTO stays
-# off, fex.cmake): the decoder and the renderer ~2% lighter (the RP5, DOA2).
-# The cache keeps relinking after a change to the files changed.
-option(HAKUX_LTO "ThinLTO in Release builds (FEX excepted)" ON)
-option(HAKUX_BUILD_FEX "是否编译 FEXCore JIT 引擎" ON)
-option(HAKUX_BUILD_MAC_SMOKE "是否编译 macOS M1 MoltenVK 冒烟测试" OFF)
-option(HAKUX_BUILD_MAC_APP "是否编译 macOS 桌面前端 (hakux_mac)" ON)
-if(HAKUX_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
+# Release 构建默认开启 ThinLTO（FEX 自身保持 ENABLE_LTO=OFF）
+option(HAKU_BASED_MAC_LTO "ThinLTO in Release builds (FEX excepted)" ON)
+option(HAKU_BASED_MAC_BUILD_FEX "是否编译 FEXCore JIT 引擎" ON)
+option(HAKU_BASED_MAC_BUILD_MAC_SMOKE "是否编译 macOS M1 MoltenVK 冒烟测试" OFF)
+option(HAKU_BASED_MAC_BUILD_MAC_APP "是否编译 macOS 桌面前端 (haku-based-mac)" ON)
+if(HAKU_BASED_MAC_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
   include(CheckIPOSupported)
   check_ipo_supported(RESULT nc_ipo LANGUAGES C CXX)
   if(nc_ipo)
@@ -34,10 +30,10 @@ if(HAKUX_LTO AND CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 get_filename_component(NC_REPO "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-if(HAKUX_BUILD_FEX)
+if(HAKU_BASED_MAC_BUILD_FEX)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/fex.cmake")
 else()
-  set(HAKUX_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/fex" CACHE PATH "FEX fork 目录 (用于 xxhash 头文件)")
+  set(HAKU_BASED_MAC_FEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/fex" CACHE PATH "FEX fork 目录 (用于 xxhash 头文件)")
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hle.cmake")
 
@@ -71,11 +67,11 @@ endif()
 target_compile_options(nc_slirp PRIVATE -w)
 
 set(NC_CPU_SOURCES)
-if(HAKUX_BUILD_FEX)
+if(HAKU_BASED_MAC_BUILD_FEX)
   list(APPEND NC_CPU_SOURCES cpu/cpu.cpp)
 endif()
 
-add_library(hakux_native STATIC
+add_library(haku_based_mac_native STATIC
   core/log.c
   core/jmp.c
   core/vm.c
@@ -84,6 +80,8 @@ add_library(hakux_native STATIC
   core/mods.c
   core/options.c
   core/cheats.c
+  core/xcheat_parse.c
+  core/xcheat.c
   core/memscan.c
   core/core.c
   core/mmio.c
@@ -126,56 +124,56 @@ add_library(hakux_native STATIC
   ${NC_CPU_SOURCES}
   "${NC_REPO}/hw/xbox/hle/core/xbe.c"
 )
-target_include_directories(hakux_native PUBLIC "${NC_REPO}")
+target_include_directories(haku_based_mac_native PUBLIC "${NC_REPO}")
 # xxhash (single header, FEX's copy): the savestates' blob store (state/cache.c)
-target_include_directories(hakux_native PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
+target_include_directories(haku_based_mac_native PRIVATE "${HAKU_BASED_MAC_FEX_DIR}/External/xxhash")
 # The HLE layer's pure modules build without QEMU in this mode.
-target_compile_definitions(hakux_native PRIVATE HLE_HOST_TEST)
-set(NC_NATIVE_LIBS hakux_hle hakux_apu nc_slirp z)
-if(HAKUX_BUILD_FEX)
+target_compile_definitions(haku_based_mac_native PRIVATE HLE_HOST_TEST)
+set(NC_NATIVE_LIBS haku_based_mac_hle haku_based_mac_apu nc_slirp z)
+if(HAKU_BASED_MAC_BUILD_FEX)
   list(APPEND NC_NATIVE_LIBS nc_fex)
 endif()
 if(ANDROID)
   list(APPEND NC_NATIVE_LIBS log)
 endif()
-target_link_libraries(hakux_native PUBLIC ${NC_NATIVE_LIBS})
-target_compile_options(hakux_native PRIVATE -Wall -Wno-unused-parameter)
+target_link_libraries(haku_based_mac_native PUBLIC ${NC_NATIVE_LIBS})
+target_compile_options(haku_based_mac_native PRIVATE -Wall -Wno-unused-parameter)
 
-target_link_libraries(hakux_hle PUBLIC hakux_native)
-target_link_libraries(nc_slirp PRIVATE hakux_native)   # nc_log
+target_link_libraries(haku_based_mac_hle PUBLIC haku_based_mac_native)
+target_link_libraries(nc_slirp PRIVATE haku_based_mac_native)   # nc_log
 
-if(HAKUX_BUILD_FEX)
+if(HAKU_BASED_MAC_BUILD_FEX)
   # xboxrun's custom Vulkan driver ("vkdriver="): the app's code for it
   # (native/app/vkdriver.c, vklayer.c), through adrenotools when NC_DEPS has it
   # (cmake/app.cmake).
   add_executable(xboxrun run/xboxrun.c run/capture.c app/vkdriver.c app/vklayer.c)
-  target_link_libraries(xboxrun PRIVATE hakux_native hakux_hle z)
+  target_link_libraries(xboxrun PRIVATE haku_based_mac_native haku_based_mac_hle z)
   if(ANDROID)
     target_link_libraries(xboxrun PRIVATE log)
   endif()
 
-  # The hakuX app's native core library (native/app, cmake/app.cmake).
+  # 桌面与移动端前端应用目标
   if(ANDROID)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/app.cmake")
   endif()
-  if(APPLE AND HAKUX_BUILD_MAC_APP)
+  if(APPLE AND HAKU_BASED_MAC_BUILD_MAC_APP)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/mac_app.cmake")
   endif()
 endif()
 
-if(APPLE AND HAKUX_BUILD_MAC_SMOKE)
-  add_executable(hakux_mac_smoke
+if(APPLE AND HAKU_BASED_MAC_BUILD_MAC_SMOKE)
+  add_executable(haku_based_mac_smoke
     run/mac_smoke.c
     app/present.c
     app/vsync.c
   )
-  target_link_libraries(hakux_mac_smoke PRIVATE
-    hakux_native hakux_hle hakux_apu nc_slirp z
+  target_link_libraries(haku_based_mac_smoke PRIVATE
+    haku_based_mac_native haku_based_mac_hle haku_based_mac_apu nc_slirp z
     "-framework CoreVideo"
     "-framework CoreGraphics"
   )
-  if(HAKUX_BUILD_FEX)
-    target_compile_definitions(hakux_mac_smoke PRIVATE HAKUX_WITH_FEX=1)
+  if(HAKU_BASED_MAC_BUILD_FEX)
+    target_compile_definitions(haku_based_mac_smoke PRIVATE HAKU_BASED_MAC_WITH_FEX=1)
   endif()
-  target_compile_options(hakux_mac_smoke PRIVATE -Wall -Wno-unused-parameter)
+  target_compile_options(haku_based_mac_smoke PRIVATE -Wall -Wno-unused-parameter)
 endif()

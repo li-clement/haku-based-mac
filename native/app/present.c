@@ -1,5 +1,5 @@
 /*
- * hakuX native core, app front end — presenting the HLE GPU's front image.
+ * haku-based-mac native core, app front end — presenting the HLE GPU's front image.
  *
  * Once per display refresh the window's thread hands its Android window to
  * the HLE GPU's presenter (hw/xbox/hle/vk/swapchain.h), which draws the
@@ -41,7 +41,7 @@ static struct {
 bool nc_present_init(void)
 {
     hle_disp_gamma_by_consumer(true); /* before the core starts: frames come without it */
-    nc_log("hakuX-app", "present: Vulkan; FXAA %s, upscaling %s", g_fxaa ? "on" : "off",
+    nc_log("haku-based-mac-app", "present: Vulkan; FXAA %s, upscaling %s", g_fxaa ? "on" : "off",
            g_upscale == NC_UPSCALE_SGSR ? "SGSR" : "bilinear");
     return true;
 }

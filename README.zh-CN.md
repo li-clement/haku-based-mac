@@ -59,9 +59,9 @@
 <td width="50%" valign="top">
 
 ### 原生 macOS 桌面体验
-- **独立可分发 `hakuX.app` 应用包**：将 `hakux_mac`、非系统动态库、高清 `AppIcon.icns` 与 `MoltenVK` ICD 配置封装为标准 Apple Silicon 应用包并自动完成本地签名。
+- **独立可分发 `haku-based-mac.app` 应用包**：将 `haku-based-mac`、非系统动态库、高清 `AppIcon.icns` 与 `MoltenVK` ICD 配置封装为标准 Apple Silicon 应用包并自动完成本地签名。
 - **Cocoa 原生顶部菜单栏**：完整集成 *文件*、*模拟*、*画面*、*帮助* 四大菜单（支持 `Cmd+O` 打开镜像、即时存档/读档、暂停、静音、显示比例、FXAA、上采样算法及全屏切换）。
-- **自定义待机贴图与拖放启动**：启动即进入主机风格渐变网格待机界面（`HakuXIdleView`），支持按钮快捷引导，并可直接将 `.iso` / `.xiso` 拖入窗口一键引导游戏。
+- **自定义待机贴图与拖放启动**：启动即进入主机风格渐变网格待机界面（`HakuBasedMacIdleView`），支持按钮快捷引导，并可直接将 `.iso` / `.xiso` 拖入窗口一键引导游戏。
 - **原生 `NSAlert` 友好诊断弹窗**：针对镜像损坏、Vulkan/MoltenVK 驱动异常、读档失败或客户机异常中止提供清晰的中文报错弹窗。
 
 </td>
@@ -71,7 +71,7 @@
 - **FEXCore x86-32 ARM64 JIT**：配套专属 macOS 适配补丁（[`fex-macos.patch`](native/cmake/patches/fex-macos.patch)），完整解决 W^X 内存权限、Mach/POSIX 信号上下文以及 Apple Silicon `CNTVCT` 到 Xbox 733 MHz `RDTSC` 时钟校准问题。
 - **16 KiB 宿主页 ↔ 4 KiB 客户页 VM**：实现 16 KiB 分槽物理内存拼装（`vm.c`）、块级物理紧缩迁移及 `W2` 写保护页故障协同，在不破坏 Xbox 4 KiB 页语义的前提下原生运行于 M 系列芯片。
 - **无深度截断迭代式 XDVDFS**：将目录检索与枚举升级为显式动态栈 + `visited` 位图防环，彻底修复深层退化二叉树截断 Bug（已验证正常加载如《Sega GT 2002》深度达 168 层的 `afs/` 目录）。
-- **即时存档（`.hxs`）与验证套件**：支持快捷存档/读档，内置覆盖 M1–M4 底层能力的 `hakux_mac_smoke` 冒烟程序及 15 项宿主 HLE 单元测试。
+- **即时存档（`.hxs`）与验证套件**：支持快捷存档/读档，内置覆盖 M1–M4 底层能力的 `haku_based_mac_smoke` 冒烟程序及 15 项宿主 HLE 单元测试。
 
 </td>
 </tr>
@@ -103,7 +103,7 @@
 ## 实机截图
 
 <p align="center">
-  <img src="docs/media/idle-screen.png" alt="hakuX macOS 待机启动界面" width="780"><br>
+  <img src="docs/media/idle-screen.png" alt="haku-based-mac 待机启动界面" width="780"><br>
   <sub>macOS 原生桌面端 —— 带主机风格网格待机背景、快捷按钮与拖放启动支持</sub>
 </p>
 
@@ -167,16 +167,16 @@
 - 您自己合法备份的初代 Xbox 游戏镜像（`.iso` 或 `.xiso`）。
 - 无需配置 Xbox BIOS、MCPX ROM 或硬盘镜像文件。
 
-### 启动桌面应用（`hakuX.app`）
-1. 双击打开 `build/mac-m2/hakuX.app`（或将其拖入 `/Applications` 目录）。
+### 启动桌面应用（`haku-based-mac.app`）
+1. 双击打开 `build/mac-m2/haku-based-mac.app`（或将其拖入 `/Applications` 目录）。
 2. 在待机界面点击 **打开游戏镜像...（`Cmd+O`）**、通过顶部菜单栏 **文件 › 打开游戏镜像...**，或者**直接将 `.iso` / `.xiso` 拖入窗口**即可引导游戏。
 
-### 命令行运行（`hakux_mac` 与 `xboxrun`）
+### 命令行运行（`haku-based-mac` 与 `xboxrun`）
 
 在终端中以指定渲染参数直接启动桌面前端：
 
 ```bash
-./build/mac-m2/hakuX.app/Contents/MacOS/hakux_mac "/path/to/game.iso" \
+./build/mac-m2/haku-based-mac.app/Contents/MacOS/haku-based-mac "/path/to/game.iso" \
   aspect=auto fxaa=0 upscale=bilinear fullscreen=0 mute=0
 ```
 
@@ -229,25 +229,25 @@ git -C external/fex submodule update --init \
 | `libslirp` | `4.7.0`（`26be815b`） |
 | `root/subprojects/nv2a_vsh_cpu` | `561fe80` |
 
-### 4. 配置、编译并打包 `hakuX.app`
+### 4. 配置、编译并打包 `haku-based-mac.app`
 
 ```bash
 cmake -S native -B build/mac-m2 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DNC_DEPS="$PWD/build/deps" \
-  -DHAKUX_BUILD_MAC_APP=ON \
-  -DHAKUX_BUILD_MAC_SMOKE=ON
+  -DHAKU_BASED_MAC_BUILD_MAC_APP=ON \
+  -DHAKU_BASED_MAC_BUILD_MAC_SMOKE=ON
 
-cmake --build build/mac-m2 --target xboxrun hakux_mac_smoke hakux_app -j
+cmake --build build/mac-m2 --target xboxrun haku_based_mac_smoke haku_based_mac_app -j
 ```
 
-构建完成后将在 `build/mac-m2/` 下生成 `xboxrun`、`hakux_mac_smoke` 与独立应用包 `hakuX.app`。
+构建完成后将在 `build/mac-m2/` 下生成 `xboxrun`、`haku_based_mac_smoke` 与独立应用包 `haku-based-mac.app`。
 
 ### 5. 运行验证测试
 
 ```bash
 # 运行 macOS M1–M4 冒烟测试（线程定时、16 KiB 虚拟内存、FEXCore JIT、MoltenVK、CVDisplayLink）
-./build/mac-m2/hakux_mac_smoke
+./build/mac-m2/haku_based_mac_smoke
 
 # 运行宿主侧 HLE 单元测试（15/15）
 cmake -S tests/hle -B build/hle-tests -G Ninja

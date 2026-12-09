@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — Xbox pixel shaders (NV2A register combiners and texture
+ * haku-based-mac HLE GPU — Xbox pixel shaders (NV2A register combiners and texture
  * modes) -> GLSL 4.50 (spec §5.8; pure). The key is the pixel-shader
  * render-state block (5659 render states 0..56, which SetPixelShader loads
  * from the D3DPIXELSHADERDEF); the combiner constants are push constants.
@@ -80,8 +80,9 @@ typedef struct HlePshKey {
                                            coordinates' r; HLE_PSH_RECT: the stage the
                                            push block's fog.w names has its linear
                                            texture kept to its own size, part of a
-                                           larger surface (ff.h HLE_NVRECT_GLSL); bits
-                                           5-7 free */
+                                           larger surface (ff.h HLE_NVRECT_GLSL); 0x40u:
+                                           HLE_PSH_ZCUT（无原生 D24S8 时在浮点深度上按 24 位步进截断）；
+                                           其余位保留 */
     uint8_t wbuf;                       /* W-buffering: depth = vW (HLE_WBUF_*_GLSL) */
     uint8_t fbfetch;                    /* stages (bits 0-3) whose texture is the colour
                                            target drawn into: its pixel, read as the
@@ -92,6 +93,7 @@ typedef struct HlePshKey {
                                            HleFfPsKey.sblend) */
 } HlePshKey;
 #define HLE_PSH_RECT 0x10u              /* HlePshKey.vol: a linear texture kept to its size */
+#define HLE_PSH_ZCUT 0x40u              /* HlePshKey.vol: 将 24 位深度按步进截断并叠加片元偏移 */
 
 /* Key from the render-state array (rs[0..56] = the pixel-shader block). */
 void hle_psh_key(const uint32_t *rs, HlePshKey *k);

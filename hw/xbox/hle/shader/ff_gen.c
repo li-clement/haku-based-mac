@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — fixed-function GLSL generators (pure). See ff.h.
+ * haku-based-mac HLE GPU — fixed-function GLSL generators (pure). See ff.h.
  * - VS: XYZRHW (screen space) and transformed positions; D3D8 lighting
  *   (directional, point, spot; material colour sources, specular, local
  *   viewer), vertex blending (up to 3 weights), texgen (camera-space
@@ -586,7 +586,9 @@ size_t hle_ff_ps_glsl(const HleFfPsKey *k, char *buf, size_t cap)
         put(&b, "  cur.rgb = mix(unpackUnorm4x8(pc.fog_color).zyx, cur.rgb, fogf);\n");
     }
     if (k->alpha_test && k->alpha_func < 8) {
-        put(&b, "  { float a = cur.a, r = pc.alpha_ref; if (!(%s)) discard; }\n",
+        /* 按 8 位整数通道比较（与 NV2A 硬件一致），与 psh.c 保持一致 */
+        put(&b, "  { float a = floor(cur.a * 255.0 + 0.5), r = floor(pc.alpha_ref * 255.0 + 0.5);\n"
+                "    if (!(%s)) discard; }\n",
             k_cmp[k->alpha_func]);
     }
     if (k->fbfetch & HLE_FB_ZEQ) {

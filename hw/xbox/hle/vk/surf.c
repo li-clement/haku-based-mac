@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — render-target / depth surfaces (spec §5.5: HLE-owned
+ * haku-based-mac HLE GPU — render-target / depth surfaces (spec §5.5: HLE-owned
  * images; identity by front-end object id).
  */
 #include "hw/xbox/hle/base.h"
@@ -161,7 +161,7 @@ static void destroy_now(HleVkSurf *s)
     if (s->img && g_rec_open && s->rec_gen == g_rec_gen) {
         /* Must never happen: the open recording references this image. */
         if (g_surf_bugs++ < 8) {
-            hle_log("hakuX-hle-back", "BUG: destroying surface %u used by the open "
+            hle_log("haku-based-mac-hle-back", "BUG: destroying surface %u used by the open "
                     "recording", s->id);
         }
     }
@@ -287,13 +287,13 @@ HleVkSurf *hle_surf_define(const HleSurfDesc *d)
                 s->nfaces = d->faces == 6 && d->w == d->h ? 6 : 1;
             }
             if (s->fmt == VK_FORMAT_UNDEFINED) {
-                hle_log("hakuX-hle-back", "surface %u: format 0x%x not renderable",
+                hle_log("haku-based-mac-hle-back", "surface %u: format 0x%x not renderable",
                         d->id, d->xfmt);
             }
             static unsigned s_logged;
             if (s->general && s_logged < 48) {
                 s_logged++;
-                hle_log("hakuX-hle-back", "surface %u: %s %ux%u fmt 0x%x levels %u faces %u "
+                hle_log("haku-based-mac-hle-back", "surface %u: %s %ux%u fmt 0x%x levels %u faces %u "
                         "(parent %u level %u face %u)", d->id, d->parent ? "view" : "texture",
                         d->w, d->h, d->xfmt, s->nlevels, s->nfaces, d->parent, d->level,
                         d->face);
@@ -301,7 +301,7 @@ HleVkSurf *hle_surf_define(const HleSurfDesc *d)
             static unsigned s_unscaled;
             if (s->scale != g_hle_rscale && s_unscaled < 16) {
                 s_unscaled++;
-                hle_log("hakuX-hle-back", "surface %u: %ux%u fmt 0x%x at guest resolution",
+                hle_log("haku-based-mac-hle-back", "surface %u: %ux%u fmt 0x%x at guest resolution",
                         d->id, d->w, d->h, d->xfmt);
             }
             return s;
@@ -334,7 +334,7 @@ HleVkSurf *hle_surf_define(const HleSurfDesc *d)
             m += snprintf(line + m, sizeof(line) - m, " %ux%u/%x/%c:%u", hist[j].w, hist[j].h,
                           hist[j].f, "tgv"[hist[j].k], hist[j].n);
         }
-        hle_log("hakuX-hle-back", "surface table full (%u; %u to destroy):%s", HLE_MAX_VK_SURF,
+        hle_log("haku-based-mac-hle-back", "surface table full (%u; %u to destroy):%s", HLE_MAX_VK_SURF,
                 parked, line);
     }
     return NULL;
@@ -683,6 +683,28 @@ void hle_surf_transition(VkCommandBuffer cb, HleVkSurf *s, VkImageLayout to)
     if (s->general) {
         general_use(cb, s, to);
         return;
+    }
+    if (s->layout == VK_IMAGE_LAYOUT_UNDEFINED && to != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+        to != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+        to != VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR && s->img) {
+        /* 表面在首次写入前即被采样或复制：在 Metal / MoltenVK 上显式清零（深度清为远平面 1.0），
+         * 避免残留未初始化显存垃圾数据导致闪块或随机花屏 */
+        hle_img_barrier(cb, s->img, s->aspect, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageSubresourceRange all = { s->aspect, 0, 1, 0, 1 };
+        if (s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
+            VkClearColorValue z = { { 0 } };
+            T.vkCmdClearColorImage(cb, s->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &all);
+        } else {
+            VkClearDepthStencilValue z = { 1.0f, 0 };
+            T.vkCmdClearDepthStencilImage(cb, s->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &all);
+        }
+        s->layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        static unsigned s_logged;
+        if (s_logged++ < 8) {
+            hle_log("haku-based-mac-hle-back", "surface %ux%u format %d read before written: cleared first",
+                    s->w, s->h, (int)s->fmt);
+        }
     }
     if (s->layout != to) {
         hle_img_barrier(cb, s->img, s->aspect, s->layout, to);

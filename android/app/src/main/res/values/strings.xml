@@ -1,12 +1,12 @@
 <resources>
-  <string name="app_name">hakuX</string>
-  <string name="setup_title">Welcome to hakuX</string>
-  <string name="setup_subtitle">Point hakuX at your games. No BIOS or hard disk image needed.</string>
+  <string name="app_name">haku-based-mac</string>
+  <string name="setup_title">Welcome to haku-based-mac</string>
+  <string name="setup_subtitle">Point haku-based-mac at your games. No BIOS or hard disk image needed.</string>
   <string name="setup_not_set">Not set</string>
   <string name="setup_finish">Finish</string>
 
   <string name="setup_disc_title">Games Folder</string>
-  <string name="setup_disc_body">Pick your games folder using SAF. hakuX will scan it for playable images.</string>
+  <string name="setup_disc_body">Pick your games folder using SAF. haku-based-mac will scan it for playable images.</string>
   <string name="setup_pick_disc">Choose Games Folder</string>
   <string name="setup_disc_value">Games Folder: %1$s</string>
 
@@ -35,8 +35,8 @@
   <string name="insignia_job_failed">It failed: %1$s</string>
   <string name="insignia_intro">Insignia is a free revival of the original Xbox Live: Live games sign in, find matches and play online as they did. This sets up what it needs, one step after the other. A step done shows a check, and you can come back to any of them.</string>
   <string name="insignia_intro_needs">What you need</string>
-  <string name="insignia_intro_needs_list">• The Xbox dashboard 5960, as a zip of its files (xboxdash.xbe and its folders): your own, hakuX has none.\n• An Insignia account, or an invite code to make one, from insignia.live.\n• An Internet connection.</string>
-  <string name="insignia_intro_note">Insignia isn\'t part of hakuX: its service follows its own terms (insignia.live/terms).</string>
+  <string name="insignia_intro_needs_list">• The Xbox dashboard 5960, as a zip of its files (xboxdash.xbe and its folders): your own, haku-based-mac has none.\n• An Insignia account, or an invite code to make one, from insignia.live.\n• An Internet connection.</string>
+  <string name="insignia_intro_note">Insignia isn\'t part of haku-based-mac: its service follows its own terms (insignia.live/terms).</string>
   <string name="insignia_connection">The console reaches the Internet through the phone\'s connection, and Insignia\'s DNS server sends its Xbox Live traffic to Insignia.</string>
   <string name="insignia_connection_done">The console connects through Insignia</string>
   <string name="insignia_connection_todo">The console isn\'t on Insignia yet</string>
@@ -46,7 +46,7 @@
   <string name="insignia_dashboard_done">The dashboard is installed</string>
   <string name="insignia_dashboard_todo">The dashboard isn\'t installed</string>
   <string name="insignia_dashboard_again">Install it again</string>
-  <string name="insignia_register">Insignia knows each console by its serial number (hakuX gave this one its own). Insignia\'s Setup Assistant registers it, once.</string>
+  <string name="insignia_register">Insignia knows each console by its serial number (haku-based-mac gave this one its own). Insignia\'s Setup Assistant registers it, once.</string>
   <string name="insignia_register_get">1. The Setup Assistant</string>
   <string name="insignia_register_have">The Setup Assistant is here</string>
   <string name="insignia_register_need">Download it from Insignia\'s releases, or choose the ISO you have</string>
@@ -108,7 +108,7 @@
   <string name="settings_gpu_driver_custom">Custom driver</string>
   <string name="settings_gpu_driver_active_version">%1$s (%2$s)</string>
   <string name="settings_gpu_driver_not_supported">System driver. Other drivers can only be loaded on phones with an Adreno or Mali GPU.</string>
-  <string name="gpu_driver_desc">The Vulkan driver hakuX draws the Xbox\'s graphics with. A Turnip driver (Mesa\'s driver for Adreno GPUs) can be more accurate and faster than the one that came with the phone. A change takes effect at the next game start.</string>
+  <string name="gpu_driver_desc">The Vulkan driver haku-based-mac draws the Xbox\'s graphics with. A Turnip driver (Mesa\'s driver for Adreno GPUs) can be more accurate and faster than the one that came with the phone. A change takes effect at the next game start.</string>
   <string name="gpu_driver_section">Drivers</string>
   <string name="gpu_driver_system_choice">System driver</string>
   <string name="gpu_driver_system_desc">The driver that came with the phone</string>
@@ -119,7 +119,7 @@
   <string name="gpu_driver_add_desc">A driver package: a ZIP with a meta.json, such as a Turnip release. A package with the same file name is replaced.</string>
   <string name="gpu_driver_delete">Delete driver</string>
   <string name="gpu_driver_delete_text">%1$s will be deleted from the phone.</string>
-  <string name="gpu_driver_delete_text_in_use">%1$s will be deleted from the phone, and hakuX goes back to the system driver.</string>
+  <string name="gpu_driver_delete_text_in_use">%1$s will be deleted from the phone, and haku-based-mac goes back to the system driver.</string>
   <string name="gpu_driver_selected">%1$s selected. It takes effect at the next game start.</string>
   <string name="gpu_driver_system_selected">System driver selected. It takes effect at the next game start.</string>
   <string name="gpu_driver_added">%1$s added and selected. It takes effect at the next game start.</string>
@@ -131,19 +131,19 @@
   <string name="gpu_driver_err_api">That driver needs Android API level %1$d. This phone has %2$d.</string>
   <string name="gpu_driver_err_unpack">%1$s couldn\'t be unpacked. The driver in use stays.</string>
   <string name="turnip_note_title">A Turnip driver is recommended</string>
-  <string name="turnip_note_text">This phone\'s own graphics driver is older than Vulkan 1.3, so hakuX runs games through its compatibility path, which can be slower. A Turnip driver (Mesa\'s driver for Adreno 6xx and newer GPUs) is what hakuX is made for. You can add one in Settings → GPU driver.\n\nThis note won\'t show again.</string>
+  <string name="turnip_note_text">This phone\'s own graphics driver is older than Vulkan 1.3, so haku-based-mac runs games through its compatibility path, which can be slower. A Turnip driver (Mesa\'s driver for Adreno 6xx and newer GPUs) is what haku-based-mac is made for. You can add one in Settings → GPU driver.\n\nThis note won\'t show again.</string>
   <string name="turnip_note_open">GPU driver</string>
   <string name="turnip_note_later">Not now</string>
   <string name="native_fatal_title">This game can\'t run with this GPU driver</string>
-  <string name="native_fatal_gpu">The graphics driver %1$s, which hakuX\'s Xbox GPU needs.\n\nChoose a Turnip driver in Settings → GPU driver and start the game again.</string>
-  <string name="native_fatal_gpu_system">The graphics driver %1$s, which hakuX\'s Xbox GPU needs.\n\nA system update may bring a newer driver.</string>
+  <string name="native_fatal_gpu">The graphics driver %1$s, which haku-based-mac\'s Xbox GPU needs.\n\nChoose a Turnip driver in Settings → GPU driver and start the game again.</string>
+  <string name="native_fatal_gpu_system">The graphics driver %1$s, which haku-based-mac\'s Xbox GPU needs.\n\nA system update may bring a newer driver.</string>
   <string name="native_gpu_lost_title">The GPU driver stopped</string>
   <string name="native_gpu_lost">The graphics driver %1$s, so the game can\'t go on.\n\nStart the game again. If it keeps happening, try another GPU driver in Settings → GPU driver.</string>
   <string name="native_gpu_lost_system">The graphics driver %1$s, so the game can\'t go on.\n\nStart the game again.</string>
   <string name="native_boot_failed_title">This game can\'t start</string>
   <string name="native_boot_failed">%1$s\n\nSettings → Export logs saves the details, to report it.</string>
   <string name="native_incompatible_title">This game isn\'t compatible yet</string>
-  <string name="native_incompatible">hakuX doesn\'t support this game yet, so it can\'t run.</string>
+  <string name="native_incompatible">haku-based-mac doesn\'t support this game yet, so it can\'t run.</string>
 
   <string name="settings_show_fps">Show FPS counter</string>
 
@@ -205,10 +205,10 @@
   <string name="settings_console_timing_desc">Disc and hard disk reads take time, a quarter of the console\'s at its fastest, so a game\'s other threads run while it loads, as games expect (off, some can freeze: Morrowind leaving a building). Loads are slower.</string>
   <string name="settings_section_updates">Updates</string>
   <string name="settings_update_check">Check for updates</string>
-  <string name="settings_update_check_desc">hakuX %1$s. Looks for a newer release on GitHub, as the app also does each time it starts.</string>
+  <string name="settings_update_check_desc">haku-based-mac %1$s. Looks for a newer release on GitHub, as the app also does each time it starts.</string>
   <string name="settings_update_checking">Checking…</string>
-  <string name="update_title">hakuX %1$s is available</string>
-  <string name="update_installed">This is hakuX %1$s.</string>
+  <string name="update_title">haku-based-mac %1$s is available</string>
+  <string name="update_installed">This is haku-based-mac %1$s.</string>
   <string name="update_no_notes">No release notes.</string>
   <string name="update_download">Download and install</string>
   <string name="update_later">Later</string>
@@ -217,9 +217,9 @@
   <string name="update_downloading_percent">Downloading… %1$d%%</string>
   <string name="update_download_failed">The update couldn\'t be downloaded: %1$s</string>
   <string name="update_install_failed">The update couldn\'t be installed: %1$s</string>
-  <string name="update_toast">hakuX %1$s is available</string>
+  <string name="update_toast">haku-based-mac %1$s is available</string>
   <string name="update_available_icon">Update available</string>
-  <string name="update_none">hakuX %1$s is the latest version.</string>
+  <string name="update_none">haku-based-mac %1$s is the latest version.</string>
   <string name="update_check_failed">Couldn\'t check for updates: %1$s</string>
   <string name="settings_clock">Clock</string>
   <string name="settings_clock_desc">Games date their saves by it, and some hold events on given days. Takes effect at the next game start; a savestate goes on from the time it was made at.</string>
@@ -319,8 +319,8 @@
   <string name="mods_section_cheats">Cheats</string>
   <string name="mods_cheats_desc">Cheats can also be turned on and off from the in-game menu.</string>
   <string name="overlay_menu_cheats">Cheats</string>
-  <string name="migrate_title">hakuX has a new core</string>
-  <string name="migrate_subtitle">Games now run on hakuX\'s own core instead of xemu\'s. What the previous version kept comes along.</string>
+  <string name="migrate_title">haku-based-mac has a new core</string>
+  <string name="migrate_subtitle">Games now run on haku-based-mac\'s own core instead of xemu\'s. What the previous version kept comes along.</string>
   <string name="migrate_hdd_title">Xbox hard disk</string>
   <plurals name="migrate_hdd_saves">
     <item quantity="one">The previous version\'s disk (%3$s) holds %1$d game save, of %2$d games.</item>
@@ -365,21 +365,21 @@
   <string name="hdd_space_states">Savestates</string>
   <string name="hdd_backup">Backup</string>
   <string name="hdd_backup_make">Back up everything</string>
-  <string name="hdd_backup_make_desc">One zip with all of this console\'s data: game saves, game data, system files and settings, and the savestates. To keep, or to restore on another hakuX.</string>
+  <string name="hdd_backup_make_desc">One zip with all of this console\'s data: game saves, game data, system files and settings, and the savestates. To keep, or to restore on another haku-based-mac.</string>
   <string name="hdd_backup_states">Savestates (%1$s)</string>
   <string name="hdd_backup_caches">Cache drives (%1$s)</string>
   <string name="hdd_backup_caches_desc">Games fill them again when they need to.</string>
   <string name="hdd_backup_go">Back up</string>
-  <string name="hdd_backup_file">hakuX backup %1$s</string>
+  <string name="hdd_backup_file">haku-based-mac backup %1$s</string>
   <string name="hdd_restore">Restore a backup</string>
-  <string name="hdd_restore_desc">Puts back everything a hakuX backup holds, in place of what\'s on this console now.</string>
+  <string name="hdd_restore_desc">Puts back everything a haku-based-mac backup holds, in place of what\'s on this console now.</string>
   <string name="hdd_restore_title">Restore this backup?</string>
   <string name="hdd_restore_confirm">Everything on this console\'s disk is replaced by the backup made %1$s.</string>
   <string name="hdd_restore_states">Its savestates replace the ones here.</string>
   <string name="hdd_restore_no_states">It has no savestates: the ones here stay.</string>
   <string name="hdd_restore_caches">It has no cache drives: the ones here stay.</string>
   <string name="hdd_restore_go">Restore</string>
-  <string name="hdd_backup_not">This file isn\'t a hakuX backup.</string>
+  <string name="hdd_backup_not">This file isn\'t a haku-based-mac backup.</string>
   <string name="hdd_backing_up">Backing up</string>
   <string name="hdd_backup_done">Backup made</string>
   <string name="hdd_backup_failed">The backup couldn\'t be made</string>
@@ -455,7 +455,7 @@
   <string name="hdd_states_delete">Delete these savestates?</string>
   <string name="hdd_states_delete_desc">Every savestate of %1$s will be deleted.</string>
   <string name="hdd_xbox">From an Xbox or xemu</string>
-  <string name="hdd_xbox_desc">A console\'s or xemu\'s saves are signed with that console\'s keys. hakuX re-signs them for itself with the keys read from your own dumps, which stay in this app: the MCPX boot ROM and the BIOS, and that console\'s EEPROM (xemu\'s eeprom.bin).</string>
+  <string name="hdd_xbox_desc">A console\'s or xemu\'s saves are signed with that console\'s keys. haku-based-mac re-signs them for itself with the keys read from your own dumps, which stay in this app: the MCPX boot ROM and the BIOS, and that console\'s EEPROM (xemu\'s eeprom.bin).</string>
   <string name="hdd_console_mcpx">MCPX 1.0 boot ROM</string>
   <string name="hdd_console_bios">BIOS</string>
   <string name="hdd_console_eeprom">EEPROM</string>
@@ -469,18 +469,18 @@
   <string name="hdd_import_needs">Needs the three console files above.</string>
   <string name="hdd_resigning">Re-signing the saves</string>
   <plurals name="hdd_resigned">
-    <item quantity="one">%1$d file re-signed for hakuX.</item>
-    <item quantity="other">%1$d files re-signed for hakuX.</item>
+    <item quantity="one">%1$d file re-signed for haku-based-mac.</item>
+    <item quantity="other">%1$d files re-signed for haku-based-mac.</item>
   </plurals>
   <plurals name="hdd_resign_unsigned">
-    <item quantity="one">%1$d file has no signature hakuX knows where to find: it\'s kept as it is.</item>
-    <item quantity="other">%1$d files have no signature hakuX knows where to find: they\'re kept as they are.</item>
+    <item quantity="one">%1$d file has no signature haku-based-mac knows where to find: it\'s kept as it is.</item>
+    <item quantity="other">%1$d files have no signature haku-based-mac knows where to find: they\'re kept as they are.</item>
   </plurals>
   <string name="hdd_resign_nokey">Not re-signed, their games aren\'t in the library: %1$s.</string>
-  <string name="hdd_saves_import_foreign">They come from a console or xemu: they\'re re-signed for hakuX.</string>
+  <string name="hdd_saves_import_foreign">They come from a console or xemu: they\'re re-signed for haku-based-mac.</string>
   <string name="hdd_saves_import_foreign_nokeys">They come from a console or xemu. Without the console files (From an Xbox or xemu) they come in as they are, and games that check signatures report them as damaged.</string>
   <string name="hdd_import">Import a disk image</string>
-  <string name="hdd_import_desc">xemu\'s (qcow2) or a raw dump. It replaces this console\'s saves, game data, caches and system files; its saves are re-signed for hakuX.</string>
+  <string name="hdd_import_desc">xemu\'s (qcow2) or a raw dump. It replaces this console\'s saves, game data, caches and system files; its saves are re-signed for haku-based-mac.</string>
   <string name="hdd_dashboard">Dashboard</string>
   <string name="hdd_dashboard_install">Install the dashboard</string>
   <string name="hdd_dashboard_desc">The Xbox dashboard\'s files (5960) from a zip, onto the C: drive. Xbox Live accounts, Insignia\'s, are made in it: the library\'s Dashboard button starts it.</string>

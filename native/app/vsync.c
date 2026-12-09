@@ -1,5 +1,5 @@
 /*
- * hakuX 原生核心前端 — 屏幕垂直同步（VSync）时钟桥接：
+ * haku-based-mac 原生核心前端 — 屏幕垂直同步（VSync）时钟桥接：
  * Android 通过 Choreographer 获取刷新回调；macOS 通过 CoreVideo CVDisplayLink
  * 获取显示器节拍并对齐到 CLOCK_MONOTONIC 后注入 NV2A，避免 59.94Hz 与 60Hz/120Hz
  * 面板之间产生周期性掉帧或撕裂抖动。
@@ -32,7 +32,7 @@ static void *vsync_thread(void *arg)
     ALooper_prepare(0);
     AChoreographer *c = AChoreographer_getInstance();
     if (!c) {
-        nc_log("hakuX-app", "vsync: no Choreographer; the vblank runs free");
+        nc_log("haku-based-mac-app", "vsync: no Choreographer; the vblank runs free");
         return NULL;
     }
     AChoreographer_postFrameCallback(c, on_frame, NULL);
@@ -108,7 +108,7 @@ static CVReturn mac_vsync_cb(CVDisplayLinkRef display_link, const CVTimeStamp *i
     nc_dev_nv2a_display_vsync(vsync_ns);
     const uint64_t n = __atomic_add_fetch(&g_vsync_ticks, 1, __ATOMIC_RELAXED);
     if (n == 1) {
-        nc_log("hakuX-app", "vsync: CVDisplayLink 已锁定显示器刷新节拍");
+        nc_log("haku-based-mac-app", "vsync: CVDisplayLink 已锁定显示器刷新节拍");
     }
     return kCVReturnSuccess;
 }
@@ -132,7 +132,7 @@ void nc_vsync_start(void)
     if (rc != kCVReturnSuccess || !g_link) {
         g_link = NULL;
         pthread_mutex_unlock(&g_vsync_mu);
-        nc_log("hakuX-app", "vsync: CVDisplayLink 创建失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
+        nc_log("haku-based-mac-app", "vsync: CVDisplayLink 创建失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
         return;
     }
     rc = CVDisplayLinkSetOutputCallback(g_link, mac_vsync_cb, NULL);
@@ -140,7 +140,7 @@ void nc_vsync_start(void)
         CVDisplayLinkRelease(g_link);
         g_link = NULL;
         pthread_mutex_unlock(&g_vsync_mu);
-        nc_log("hakuX-app", "vsync: CVDisplayLink 设置回调失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
+        nc_log("haku-based-mac-app", "vsync: CVDisplayLink 设置回调失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
         return;
     }
     rc = CVDisplayLinkStart(g_link);
@@ -148,7 +148,7 @@ void nc_vsync_start(void)
         CVDisplayLinkRelease(g_link);
         g_link = NULL;
         pthread_mutex_unlock(&g_vsync_mu);
-        nc_log("hakuX-app", "vsync: CVDisplayLink 启动失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
+        nc_log("haku-based-mac-app", "vsync: CVDisplayLink 启动失败 (%d)，VBlank 将按自由节拍运行", (int)rc);
         return;
     }
     pthread_mutex_unlock(&g_vsync_mu);

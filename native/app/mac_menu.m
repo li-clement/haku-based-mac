@@ -1,14 +1,15 @@
 /*
- * hakuX macOS 桌面前端原生菜单栏与待机默认封面视图实现（基于 AppKit）
+ * haku-based-mac macOS 桌面前端原生菜单栏与待机默认封面视图实现（基于 AppKit）
  */
 #import "native/app/mac_menu.h"
 #import "native/app/app.h"
+#import "native/app/mac_cheats.h"
 
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <string.h>
 
-@interface HakuXMenuTarget : NSObject
+@interface HakuBasedMacMenuTarget : NSObject
 @property(nonatomic, assign) NcMacMenuAction pendingAction;
 @property(nonatomic, copy) NSString *pendingPath;
 @property(nonatomic, copy) NSString *dataDir;
@@ -26,12 +27,21 @@
 @property(nonatomic, strong) NSMenuItem *upscaleBilinearItem;
 @property(nonatomic, strong) NSMenuItem *upscaleSgsrItem;
 @property(nonatomic, strong) NSMenuItem *fullscreenItem;
+@property(nonatomic, strong) NSMenuItem *cheatsItem;
 
 - (void)onAction:(NSMenuItem *)sender;
 - (void)onShowShortcuts:(id)sender;
+- (void)onOpenCheats:(id)sender;
+- (void)onImportCheat:(id)sender;
+- (void)onOpenCheatsFolder:(id)sender;
 @end
 
-static HakuXMenuTarget *g_target;
+static HakuBasedMacMenuTarget *g_target;
+
+/* 金手指管理面板（定义见文件后部） */
+static void cheats_panel_show(void);
+static void cheats_panel_reload(void);
+static void cheats_import_dialog(void);
 
 static bool run_open_panel(NSString *title, NSString *extsCsv, char *out, size_t cap)
 {
@@ -77,7 +87,7 @@ static bool run_open_panel(NSString *title, NSString *extsCsv, char *out, size_t
     }
 }
 
-@implementation HakuXMenuTarget
+@implementation HakuBasedMacMenuTarget
 
 - (void)onAction:(NSMenuItem *)sender
 {
@@ -92,7 +102,7 @@ static bool run_open_panel(NSString *title, NSString *extsCsv, char *out, size_t
     }
     if (act == NC_MENU_OPEN_STATE) {
         char path[2048];
-        if (run_open_panel(@"选择 hakuX 存档文件 (.hxs)", @"hxs", path, sizeof(path))) {
+        if (run_open_panel(@"选择 haku-based-mac 存档文件 (.hxs)", @"hxs", path, sizeof(path))) {
             self.pendingPath = [NSString stringWithUTF8String:path];
             self.pendingAction = act;
         }
@@ -117,15 +127,34 @@ static bool run_open_panel(NSString *title, NSString *extsCsv, char *out, size_t
     @autoreleasepool {
         NSAlert *alert = [[NSAlert alloc] init];
         [alert setAlertStyle:NSAlertStyleInformational];
-        [alert setMessageText:@"hakuX for macOS (Apple Silicon)"];
+        [alert setMessageText:@"haku-based-mac for macOS (Apple Silicon)"];
         [alert setInformativeText:
-            @"初代 Xbox 原生模拟器 macOS 移植版：\n"
+            @"初代 Xbox 原生模拟器 macOS 移植版（基于 hakuX 核心）：\n"
             @"• FEXCore x86-32 JIT + 16 KiB 宿主页虚拟内存适配\n"
             @"• NV2A HLE Vulkan + MoltenVK (Metal) 后端\n"
             @"• MCPX APU AudioQueue 音频 + CoreVideo 硬件 VSync"];
         [alert addButtonWithTitle:@"好"];
         [alert runModal];
     }
+}
+
+- (void)onOpenCheats:(id)sender
+{
+    (void)sender;
+    cheats_panel_show();
+}
+
+- (void)onImportCheat:(id)sender
+{
+    (void)sender;
+    cheats_import_dialog();
+}
+
+- (void)onOpenCheatsFolder:(id)sender
+{
+    (void)sender;
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:nc_mac_cheats_user_dir()] isDirectory:YES];
+    [[NSWorkspace sharedWorkspace] openURL:url];
 }
 
 - (void)onShowShortcuts:(id)sender
@@ -149,6 +178,7 @@ static bool run_open_panel(NSString *title, NSString *extsCsv, char *out, size_t
             @"• F2 或 Cmd+M：静音开关\n"
             @"• F5 或 Cmd+S：快速存档\n"
             @"• Cmd+L：加载快速存档\n"
+            @"• Cmd+K：打开金手指管理器\n"
             @"• F6：切换显示比例   F7：FXAA 开关   F8：Bilinear / SGSR\n"
             @"• F11 或 Cmd+F：全屏切换\n"
             @"• Esc 或 Cmd+Q：退出"];
@@ -171,20 +201,20 @@ void nc_mac_menu_init(const NcMacMenuState *st)
 {
     @autoreleasepool {
         if (!g_target) {
-            g_target = [[HakuXMenuTarget alloc] init];
+            g_target = [[HakuBasedMacMenuTarget alloc] init];
         }
         g_target.dataDir = (st && st->data_dir) ? [NSString stringWithUTF8String:st->data_dir] : nil;
 
         NSMenu *mainMenu = [[NSMenu alloc] init];
 
-        /* 1. 应用菜单 (hakuX) */
+        /* 1. 应用菜单 (haku-based-mac) */
         NSMenuItem *appRoot = [[NSMenuItem alloc] init];
-        NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"hakuX"];
-        [appMenu addItem:make_item(@"关于 hakuX...", @selector(onAbout:), g_target, @"", 0)];
+        NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"haku-based-mac"];
+        [appMenu addItem:make_item(@"关于 haku-based-mac...", @selector(onAbout:), g_target, @"", 0)];
         [appMenu addItem:[NSMenuItem separatorItem]];
-        [appMenu addItem:make_item(@"隐藏 hakuX", @selector(hide:), NSApp, @"h", 0)];
+        [appMenu addItem:make_item(@"隐藏 haku-based-mac", @selector(hide:), NSApp, @"h", 0)];
         [appMenu addItem:[NSMenuItem separatorItem]];
-        [appMenu addItem:make_item(@"退出 hakuX", @selector(onAction:), g_target, @"q", NC_MENU_QUIT)];
+        [appMenu addItem:make_item(@"退出 haku-based-mac", @selector(onAction:), g_target, @"q", NC_MENU_QUIT)];
         [appRoot setSubmenu:appMenu];
         [mainMenu addItem:appRoot];
 
@@ -216,6 +246,17 @@ void nc_mac_menu_init(const NcMacMenuState *st)
         [emuMenu addItem:g_target.muteItem];
         [emuRoot setSubmenu:emuMenu];
         [mainMenu addItem:emuRoot];
+
+        /* 3.5 金手指菜单 */
+        NSMenuItem *chRoot = [[NSMenuItem alloc] init];
+        NSMenu *chMenu = [[NSMenu alloc] initWithTitle:@"金手指"];
+        g_target.cheatsItem = make_item(@"金手指管理器...", @selector(onOpenCheats:), g_target, @"k", 0);
+        [chMenu addItem:g_target.cheatsItem];
+        [chMenu addItem:make_item(@"导入金手指文件 (.etm / .xbtf)...", @selector(onImportCheat:), g_target, @"", 0)];
+        [chMenu addItem:[NSMenuItem separatorItem]];
+        [chMenu addItem:make_item(@"在 Finder 中打开金手指目录", @selector(onOpenCheatsFolder:), g_target, @"", 0)];
+        [chRoot setSubmenu:chMenu];
+        [mainMenu addItem:chRoot];
 
         /* 4. 画面菜单 */
         NSMenuItem *vidRoot = [[NSMenuItem alloc] init];
@@ -276,6 +317,10 @@ void nc_mac_menu_sync(const NcMacMenuState *st)
         [g_target.quickSaveItem setEnabled:st->has_game];
         [g_target.quickLoadItem setEnabled:st->has_quicksave];
         [g_target.restartItem setEnabled:st->has_game];
+        [g_target.cheatsItem setEnabled:st->has_game];
+        [g_target.cheatsItem setTitle:st->cheats_enabled > 0
+            ? [NSString stringWithFormat:@"金手指管理器... (已启用 %d 项)", st->cheats_enabled]
+            : @"金手指管理器..."];
 
         [g_target.aspectAutoItem setState:st->aspect == NC_ASPECT_AUTO ? NSControlStateValueOn : NSControlStateValueOff];
         [g_target.aspect43Item setState:st->aspect == NC_ASPECT_4_3 ? NSControlStateValueOn : NSControlStateValueOff];
@@ -321,7 +366,7 @@ void nc_mac_show_error(const char *title, const char *detail)
         [NSApp activateIgnoringOtherApps:YES];
         NSAlert *alert = [[NSAlert alloc] init];
         [alert setAlertStyle:NSAlertStyleCritical];
-        [alert setMessageText:(title && title[0]) ? [NSString stringWithUTF8String:title] : @"hakuX 错误"];
+        [alert setMessageText:(title && title[0]) ? [NSString stringWithUTF8String:title] : @"haku-based-mac 错误"];
         if (detail && detail[0]) {
             [alert setInformativeText:[NSString stringWithUTF8String:detail]];
         }
@@ -332,7 +377,7 @@ void nc_mac_show_error(const char *title, const char *detail)
 
 /* ---- 默认待机界面（带背景贴图、应用图标与快捷入口） ---- */
 
-@interface HakuXIdleView : NSView
+@interface HakuBasedMacIdleView : NSView
 @property(nonatomic, strong) NSImage *appIcon;
 @property(nonatomic, strong) NSButton *openBtn;
 @property(nonatomic, strong) NSButton *helpBtn;
@@ -354,7 +399,7 @@ static NSImage *load_app_icon_image(void)
     return nil;
 }
 
-@implementation HakuXIdleView
+@implementation HakuBasedMacIdleView
 
 - (instancetype)initWithFrame:(NSRect)frameRect
 {
@@ -479,7 +524,7 @@ static NSImage *load_app_icon_image(void)
         NSForegroundColorAttributeName : [NSColor colorWithWhite:0.96 alpha:1.0],
         NSParagraphStyleAttributeName : ps,
     };
-    [@"hakuX" drawInRect:NSMakeRect(0.0, cy - 22.0, b.size.width, 44.0) withAttributes:titleAttr];
+    [@"haku-based-mac" drawInRect:NSMakeRect(0.0, cy - 22.0, b.size.width, 44.0) withAttributes:titleAttr];
 
     NSDictionary *subAttr = @{
         NSFontAttributeName : [NSFont systemFontOfSize:14.0 weight:NSFontWeightMedium],
@@ -513,7 +558,289 @@ void nc_mac_attach_idle_view(void *ns_window)
         if (!content) {
             return;
         }
-        HakuXIdleView *idle = [[HakuXIdleView alloc] initWithFrame:content.bounds];
+        HakuBasedMacIdleView *idle = [[HakuBasedMacIdleView alloc] initWithFrame:content.bounds];
         [content addSubview:idle];
     }
+}
+
+/* ---- 金手指管理面板（非模态，勾选即写入配置；实时代码立即生效，启动补丁需重启） ---- */
+
+@interface HakuBasedMacCheatsPanel : NSObject <NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@property(nonatomic, strong) NSPanel *panel;
+@property(nonatomic, strong) NSTableView *table;
+@property(nonatomic, strong) NSSearchField *search;
+@property(nonatomic, strong) NSTextField *header;
+@property(nonatomic, strong) NSTextField *status;
+@property(nonatomic, strong) NSButton *restartBtn;
+@property(nonatomic, strong) NSMutableArray<NSNumber *> *rows;   /* 过滤后的可见项序号 */
+- (void)show;
+- (void)reload;
+@end
+
+static HakuBasedMacCheatsPanel *g_cheats_panel;
+
+static NSString *utf8(const char *s)
+{
+    return [NSString stringWithUTF8String:s ? s : ""] ?: @"";
+}
+
+@implementation HakuBasedMacCheatsPanel
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self) {
+        self.rows = [NSMutableArray array];
+        [self build];
+    }
+    return self;
+}
+
+- (NSButton *)button:(NSString *)title action:(SEL)sel frame:(NSRect)f mask:(NSAutoresizingMaskOptions)m
+{
+    NSButton *b = [NSButton buttonWithTitle:title target:self action:sel];
+    [b setBezelStyle:NSBezelStyleRounded];
+    [b setFrame:f];
+    [b setAutoresizingMask:m];
+    return b;
+}
+
+- (void)build
+{
+    const CGFloat W = 780, H = 540;
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskMiniaturizable;
+    self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
+                                            styleMask:style
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    [self.panel setTitle:@"金手指管理器"];
+    [self.panel setReleasedWhenClosed:NO];
+    [self.panel setMinSize:NSMakeSize(560, 320)];
+    NSView *content = [self.panel contentView];
+
+    self.header = [NSTextField labelWithString:@""];
+    [self.header setFont:[NSFont boldSystemFontOfSize:14]];
+    [self.header setFrame:NSMakeRect(14, H - 34, W - 28, 22)];
+    [self.header setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    [content addSubview:self.header];
+
+    self.search = [[NSSearchField alloc] initWithFrame:NSMakeRect(14, H - 68, W - 28, 24)];
+    [self.search setPlaceholderString:@"搜索金手指名称、英文原名或来源"];
+    [self.search setDelegate:self];
+    [self.search setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    [content addSubview:self.search];
+
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(14, 84, W - 28, H - 68 - 84 - 8)];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setBorderType:NSBezelBorder];
+    [scroll setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    self.table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+    [self.table setUsesAlternatingRowBackgroundColors:YES];
+    [self.table setRowHeight:24];
+    struct { NSString *ident, *title; CGFloat w; } cols[] = {
+        {@"on", @"启用", 50}, {@"name", @"金手指名称", 320}, {@"kind", @"类型", 80}, {@"src", @"来源", 260},
+    };
+    for (size_t i = 0; i < sizeof(cols) / sizeof(cols[0]); i++) {
+        NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:cols[i].ident];
+        [[c headerCell] setStringValue:cols[i].title];
+        [c setWidth:cols[i].w];
+        [self.table addTableColumn:c];
+    }
+    [self.table setDataSource:self];
+    [self.table setDelegate:self];
+    [scroll setDocumentView:self.table];
+    [content addSubview:scroll];
+
+    self.status = [NSTextField labelWithString:@""];
+    [self.status setFrame:NSMakeRect(14, 54, W - 28, 20)];
+    [self.status setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+    [content addSubview:self.status];
+
+    [content addSubview:[self button:@"导入 .etm / .xbtf..." action:@selector(onImport:)
+                              frame:NSMakeRect(14, 14, 170, 30) mask:NSViewMaxXMargin | NSViewMaxYMargin]];
+    [content addSubview:[self button:@"全部关闭" action:@selector(onDisableAll:)
+                              frame:NSMakeRect(192, 14, 90, 30) mask:NSViewMaxXMargin | NSViewMaxYMargin]];
+    self.restartBtn = [self button:@"保存并重启游戏" action:@selector(onRestart:)
+                             frame:NSMakeRect(W - 14 - 80 - 8 - 140, 14, 140, 30) mask:NSViewMinXMargin | NSViewMaxYMargin];
+    [content addSubview:self.restartBtn];
+    [content addSubview:[self button:@"完成" action:@selector(onDone:)
+                               frame:NSMakeRect(W - 14 - 80, 14, 80, 30) mask:NSViewMinXMargin | NSViewMaxYMargin]];
+    [self.panel center];
+}
+
+- (void)show
+{
+    [self reload];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.panel makeKeyAndOrderFront:nil];
+}
+
+- (BOOL)item:(const NcMacCheatItem *)it matches:(NSString *)q
+{
+    if (q.length == 0) {
+        return YES;
+    }
+    NSString *hay = [NSString stringWithFormat:@"%@\n%@\n%@\n%@", utf8(it->display_name), utf8(it->english_name),
+                                               utf8(it->raw_name), utf8(it->source_name)];
+    return [hay rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+- (void)reload
+{
+    const NcMacDiscMeta *m = nc_mac_cheats_disc_meta();
+    if (m->valid) {
+        [self.header setStringValue:[NSString stringWithFormat:@"%@   (Title ID %08X, v%u)",
+                                                               m->title_name[0] ? utf8(m->title_name) : @"当前游戏",
+                                                               m->title_id, m->version]];
+    } else {
+        [self.header setStringValue:@"尚未加载游戏"];
+    }
+    NSString *q = [self.search stringValue];
+    [self.rows removeAllObjects];
+    for (int i = 0; i < nc_mac_cheats_item_count(); i++) {
+        if ([self item:nc_mac_cheats_item_at(i) matches:q]) {
+            [self.rows addObject:@(i)];
+        }
+    }
+    [self.table reloadData];
+    [self updateStatus];
+}
+
+- (void)updateStatus
+{
+    const bool restart = nc_mac_cheats_needs_restart();
+    NSString *msg;
+    NSColor *col = [NSColor secondaryLabelColor];
+    if (nc_mac_cheats_item_count() == 0) {
+        msg = @"当前游戏暂无内置或已导入的金手指，可点击左下角导入 .etm / .xbtf 文件。";
+    } else if (restart) {
+        msg = @"启动补丁（.etm / .xbtf）的改动需要重启游戏后生效。";
+        col = [NSColor systemOrangeColor];
+    } else {
+        msg = [NSString stringWithFormat:@"共 %d 项，已启用 %d 项。实时代码即时生效；启动补丁保存后需重启生效。",
+                                         nc_mac_cheats_item_count(), nc_mac_cheats_enabled_count()];
+    }
+    [self.status setStringValue:msg];
+    [self.status setTextColor:col];
+    [self.restartBtn setEnabled:restart];
+    [self.restartBtn setKeyEquivalent:restart ? @"\r" : @""];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tv
+{
+    return (NSInteger)self.rows.count;
+}
+
+- (NSView *)tableView:(NSTableView *)tv viewForTableColumn:(NSTableColumn *)col row:(NSInteger)row
+{
+    const int vi = [self.rows[(NSUInteger)row] intValue];
+    const NcMacCheatItem *it = nc_mac_cheats_item_at(vi);
+    if (!it) {
+        return nil;
+    }
+    NSString *ident = [col identifier];
+    if ([ident isEqualToString:@"on"]) {
+        NSButton *b = [NSButton checkboxWithTitle:@"" target:self action:@selector(onCheck:)];
+        [b setState:it->enabled ? NSControlStateValueOn : NSControlStateValueOff];
+        [b setTag:vi];
+        return b;
+    }
+    NSString *text;
+    NSString *tip = nil;
+    if ([ident isEqualToString:@"name"]) {
+        text = utf8(it->display_name);
+        tip = [NSString stringWithFormat:@"%@\n原始标签：%@", utf8(it->english_name), utf8(it->raw_name)];
+    } else if ([ident isEqualToString:@"kind"]) {
+        text = it->kind == NC_MAC_CHEAT_TEXT ? @"实时代码" : @"启动补丁";
+    } else {
+        text = it->kind == NC_MAC_CHEAT_TEXT ? @"cheats.txt" : [NSString stringWithFormat:@"%@ (%@)", utf8(it->source_name), utf8(it->detail)];
+        tip = it->detail[0] ? utf8(it->detail) : nil;
+    }
+    NSTextField *t = [NSTextField labelWithString:text];
+    [t setLineBreakMode:NSLineBreakByTruncatingTail];
+    [t setToolTip:tip];
+    return t;
+}
+
+- (void)onCheck:(NSButton *)sender
+{
+    nc_mac_cheats_toggle((int)[sender tag]);
+    [self updateStatus];
+    if (g_target) {
+        NcMacMenuState st = {.has_game = true, .cheats_enabled = nc_mac_cheats_enabled_count()};
+        [g_target.cheatsItem setTitle:st.cheats_enabled > 0
+            ? [NSString stringWithFormat:@"金手指管理器... (已启用 %d 项)", st.cheats_enabled]
+            : @"金手指管理器..."];
+    }
+}
+
+- (void)controlTextDidChange:(NSNotification *)n
+{
+    [self reload];
+}
+
+- (void)onImport:(id)sender
+{
+    (void)sender;
+    cheats_import_dialog();
+}
+
+- (void)onDisableAll:(id)sender
+{
+    (void)sender;
+    nc_mac_cheats_disable_all();
+    [self reload];
+}
+
+- (void)onRestart:(id)sender
+{
+    (void)sender;
+    if (g_target) {
+        g_target.pendingPath = nil;
+        g_target.pendingAction = NC_MENU_RESTART;
+    }
+    [self.panel orderOut:nil];
+}
+
+- (void)onDone:(id)sender
+{
+    (void)sender;
+    [self.panel orderOut:nil];
+}
+
+@end
+
+static void cheats_panel_show(void)
+{
+    if (!g_cheats_panel) {
+        g_cheats_panel = [[HakuBasedMacCheatsPanel alloc] init];
+    }
+    [g_cheats_panel show];
+}
+
+static void cheats_panel_reload(void)
+{
+    if (g_cheats_panel && [g_cheats_panel.panel isVisible]) {
+        [g_cheats_panel reload];
+    }
+}
+
+static void cheats_import_dialog(void)
+{
+    char path[2048];
+    if (!run_open_panel(@"选择金手指文件 (.etm / .xbtf)", @"etm,xbtf", path, sizeof(path))) {
+        return;
+    }
+    char summary[512] = "", err[512] = "";
+    const bool ok = nc_mac_cheats_import_file(path, summary, sizeof(summary), err, sizeof(err));
+    @autoreleasepool {
+        NSAlert *alert = [[NSAlert alloc] init];
+        [alert setAlertStyle:ok ? NSAlertStyleInformational : NSAlertStyleWarning];
+        [alert setMessageText:ok ? @"金手指导入成功" : @"金手指导入失败"];
+        [alert setInformativeText:utf8(ok ? summary : err)];
+        [alert addButtonWithTitle:@"好"];
+        [alert runModal];
+    }
+    cheats_panel_reload();
 }

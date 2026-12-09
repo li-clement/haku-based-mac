@@ -102,6 +102,8 @@ static void test_final_fog(void)
     HT_CHECK(strstr(buf, "float G = clamp(max(r0.a, 0.0), 0.0, 1.0);") != NULL);
     HT_CHECK(strstr(buf, "v1r0 = clamp(v1r0, 0.0, 1.0);") != NULL);
     HT_CHECK(strstr(buf, "(pc.fog.y - vFog) / (pc.fog.y - pc.fog.x)") != NULL);
+    HT_CHECK(strstr(buf, "floor(outc.a * 255.0 + 0.5)") != NULL);
+    HT_CHECK(strstr(buf, "floor(pc.alpha_ref * 255.0 + 0.5)") != NULL);
     HT_CHECK(strstr(buf, "a >= r") != NULL);
     k.fog_abs = 1;                      /* an _ABS fog mode the title pushed */
     HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
@@ -281,6 +283,29 @@ static void test_overflow(void)
     HT_CHECK(hle_psh_glsl(&k, buf, 1024, NULL) == 0);
 }
 
+/* 验证无原生 D24S8 时的 24 位深度步进截断 HLE_PSH_ZCUT（含弃片前求偏导顺序） */
+static void test_zcut(void)
+{
+    uint32_t rs[HLE_PS_REGS] = { 0 };
+    rs[HLE_PS_COUNT] = 1;
+    HlePshKey k;
+    hle_psh_key(rs, &k);
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "gl_FragDepth") == NULL);
+    k.vol |= HLE_PSH_ZCUT;
+    k.alpha_test = 1;
+    k.alpha_func = 4;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    const char *p_zslope = strstr(buf, "float zSlope = max(abs(dFdx(gl_FragCoord.z)), abs(dFdy(gl_FragCoord.z)));");
+    const char *p_discard = strstr(buf, "discard;");
+    HT_CHECK(p_zslope != NULL);
+    HT_CHECK(p_discard != NULL);
+    HT_CHECK(p_zslope < p_discard);
+    HT_CHECK(strstr(buf, "zsf != 0.0 ? zsf * zSlope * 16777215.0 : 0.0") != NULL);
+    HT_CHECK(strstr(buf, "floor(gl_FragCoord.z * 16777215.0 + zo) / 16777215.0") != NULL);
+    HT_CHECK(strstr(buf, "gl_FragDepth = clamp(") != NULL);
+}
+
 int main(void)
 {
     HT_RUN(test_modulate);
@@ -291,5 +316,6 @@ int main(void)
     HT_RUN(test_shadow_project);
     HT_RUN(test_bumpenv);
     HT_RUN(test_overflow);
+    HT_RUN(test_zcut);
     HT_DONE();
 }

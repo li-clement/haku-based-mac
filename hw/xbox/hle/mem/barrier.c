@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — first-write barrier and write recorder.
+ * haku-based-mac HLE GPU — first-write barrier and write recorder.
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
@@ -130,7 +130,7 @@ void hle_barrier_init(uint64_t ram_size)
     g_contended = g_new0(uint32_t, (ram_size >> 12) / 32 + 1);
     g_cspan = g_new0(uint32_t, ram_size >> 12);
     g_hot = g_new0(uint8_t, ram_size >> 12);
-    if (!getenv("HAKUX_HLE_NO_CLEAN")) {     /* debug: no cache cleaning (A/B) */
+    if (!getenv("HAKU_BASED_MAC_HLE_NO_CLEAN")) {     /* debug: no cache cleaning (A/B) */
         g_wseq = g_new0(uint32_t, ram_size >> 12);
         g_cseq = g_new0(uint32_t, ram_size >> 12);
         g_bseq = g_new0(uint32_t, (ram_size >> (12 + WBLOCK_SHIFT)) + 1);
@@ -224,6 +224,19 @@ void hle_mem_mark_landed(uint32_t pa, uint32_t len)
     hle_host_mem_landed(hle_ram_addr_base() + pa, len);
 }
 
+/* 返回宿主页与 Xbox 4 KiB 页中的较大对齐粒度，避免 16 KiB 块边缘邻居误触发全范围重同步 */
+static uint32_t host_gran(void)
+{
+    static uint32_t gran;
+    uint32_t g = __atomic_load_n(&gran, __ATOMIC_RELAXED);
+    if (!g) {
+        const size_t hp = hle_host_page_size();
+        g = hp > HLE_PAGE_SIZE ? (uint32_t)hp : HLE_PAGE_SIZE;
+        __atomic_store_n(&gran, g, __ATOMIC_RELAXED);
+    }
+    return g;
+}
+
 uint64_t hle_mem_wseq_sum(uint32_t pa, uint32_t len, uint32_t *first, uint32_t *last)
 {
     uint64_t s = 0;
@@ -231,13 +244,24 @@ uint64_t hle_mem_wseq_sum(uint32_t pa, uint32_t len, uint32_t *first, uint32_t *
     if (!g_wseq || !len || (uint64_t)pa + len > g_ram) {
         return 0;
     }
-    const uint32_t p0 = pa >> 12, p1 = (pa + len - 1) >> 12;
+    const uint32_t gran = host_gran();
+    const uint32_t b0 = pa & ~(gran - 1u);
+    const uint32_t bl = (pa + len - 1u) & ~(gran - 1u);
+    const uint32_t p0 = pa >> 12, p1 = (pa + len - 1u) >> 12;
+    uint32_t wf = 0, wl = 0;
     for (uint32_t p = p0; p <= p1; p++) {
         const uint32_t w = __atomic_load_n(&g_wseq[p], __ATOMIC_ACQUIRE);
+        const uint32_t blk = (p << 12) & ~(gran - 1u);
         s += w;
-        *first = p == p0 ? w : *first;
-        *last = w;
+        if (blk == b0) {
+            wf += w;
+        }
+        if (blk == bl) {
+            wl += w;
+        }
     }
+    *first = wf;
+    *last = wl;
     return s;
 }
 
@@ -816,7 +840,7 @@ static bool rpt_access(uint32_t pa)
                 if (stuck) {
                     g_rpt.held++;
                 } else if (g_rpt.timeouts++ < 8) {
-                    hle_log("hakuX-hle-pb", "report gate: page %08x's reports not written in 30 ms",
+                    hle_log("haku-based-mac-hle-pb", "report gate: page %08x's reports not written in 30 ms",
                             g_rpt.page[pg] << 12);
                 }
                 late = false;
@@ -963,9 +987,10 @@ void hle_barrier_arm_keep(uint32_t pa, uint32_t len, uint64_t value, bool gpu)
     if (!len || (uint64_t)pa + len > g_ram) {
         return;
     }
-    /* the pages wholly inside: a page it shares holds a neighbour's bytes,
-     * whose stores mustn't wait (a guard covers the range's own there) */
-    const uint32_t lo = (uint32_t)(((uint64_t)pa + 4095) & ~4095ull), hi = (pa + len) & ~4095u;
+    /* 仅对完全位于内部的宿主页块重新布防写追踪，防止同块边缘邻居写入导致整页失效 */
+    const uint32_t gran = host_gran();
+    const uint32_t lo = (uint32_t)(((uint64_t)pa + gran - 1u) & ~(uint64_t)(gran - 1u));
+    const uint32_t hi = (pa + len) & ~(gran - 1u);
     if (hi > lo) {
         hle_pageuse_mark(&g_pu, lo, hi - lo, value);
         hle_host_mem_rearm(lo, hi - lo);
@@ -1035,7 +1060,9 @@ void hle_mem_first_write(uint64_t ram_addr, unsigned size)
      * close behind the pushes, would have read them. The page is dirty from
      * here on; the next copy arms it again. */
     const uint32_t span = g_cspan ? __atomic_exchange_n(&g_cspan[pa >> 12], 0, __ATOMIC_ACQ_REL) : 0;
-    if (span && (pa & 4095) >= (span & 0xFFFF) && (pa & 4095) < (span >> 16)) {
+    const uint32_t off = pa & 4095u;
+    const uint32_t end_off = MIN(off + MAX(size, 1u), 4096u);
+    if (span && end_off > (span & 0xFFFFu) && off < (span >> 16)) {
         void (*catch_up)(void) = __atomic_load_n(&g_catch_up, __ATOMIC_ACQUIRE);
         if (catch_up) {
             catch_up();
@@ -1048,7 +1075,7 @@ void hle_mem_first_write(uint64_t ram_addr, unsigned size)
         /* Nothing was ever armed, so no HLE bit should be clean. A trap here
          * means the dirty client is not maintained (Step 1(c)). */
         if (g_st.unarmed++ == 0) {
-            hle_log("hakuX-hle-mem", "barrier: UNARMED trap at pa=%08x", pa);
+            hle_log("haku-based-mac-hle-mem", "barrier: UNARMED trap at pa=%08x", pa);
         }
         return;
     }

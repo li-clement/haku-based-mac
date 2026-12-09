@@ -1,10 +1,11 @@
 /*
- * hakuX native core — a run's options (options.h), shared by the app's front
+ * haku-based-mac native core — a run's options (options.h), shared by the app's front
  * end (native/app/app_main.c) and xboxrun (native/run/xboxrun.c).
  */
 #include "native/core/options.h"
 #include "native/core/core.h"
 #include "native/core/mods.h"
+#include "native/core/xcheat.h"
 #include "native/hle/hle_native.h"
 #include "native/kernel/kernel.h"
 #include "native/net/net.h"
@@ -15,7 +16,8 @@
 
 void nc_options_init(NcOptions *o)
 {
-    *o = (NcOptions){ .async_pipe = true, .prebuild = true, .video = -1, .av_pack = NC_AV_PACK_HDTV };
+    /* macOS MoltenVK 下 vids=0 管线变体多，默认同步构建以避免跳过绘制造成画面闪烁 */
+    *o = (NcOptions){ .async_pipe = false, .prebuild = true, .video = -1, .av_pack = NC_AV_PACK_HDTV };
 }
 
 static const char *value(const char *arg, const char *name)
@@ -35,16 +37,25 @@ bool nc_option(NcOptions *o, const char *arg)
         nc_core_set_relaunch(true);
     } else if (!strcmp(arg, "dash")) {
         nc_core_set_dashboard(true);            /* no disc: the disc argument is "none" */
+    } else if ((v = value(arg, "xcheat="))) {
+        /* 金手指文件及开关状态串：<file>|<1 与 0 序列> */
+        char path[1024];
+        snprintf(path, sizeof(path), "%s", v);
+        char *bar = strrchr(path, '|');
+        if (bar) {
+            *bar = 0;
+        }
+        nc_xcheat_set(path, bar ? bar + 1 : "");
     } else if ((v = value(arg, "loadstate="))) {
         nc_core_set_loadstate(v);
-        nc_log("hakuX-app", "savestate %s", v);
+        nc_log("haku-based-mac-app", "savestate %s", v);
     } else if ((v = value(arg, "mods="))) {
         nc_mods_set_manifest(v);                /* read as the disc opens */
     } else if ((v = value(arg, "version="))) {
         nc_state_set_core_version(v);
     } else if ((v = value(arg, "scale="))) {
         nc_hle_set_render_scale(atoi(v));
-        nc_log("hakuX-app", "render scale %sx", v);
+        nc_log("haku-based-mac-app", "render scale %sx", v);
     } else if ((v = value(arg, "asyncpipe="))) {
         o->async_pipe = atoi(v) != 0;
     } else if ((v = value(arg, "prebuild="))) {
@@ -63,7 +74,7 @@ bool nc_option(NcOptions *o, const char *arg)
                                             : NC_AV_PACK_HDTV;
     } else if ((v = value(arg, "lang="))) {
         nc_kernel_set_language(atoi(v));
-        nc_log("hakuX-app", "console language %s", v);
+        nc_log("haku-based-mac-app", "console language %s", v);
     } else if ((v = value(arg, "clock="))) {
         nc_kernel_set_clock(strtoll(v, NULL, 10));  /* none: the phone's time */
     } else if ((v = value(arg, "tz="))) {
@@ -80,14 +91,14 @@ void nc_options_apply(const NcOptions *o)
      * 480p/720p/1080i) and the cable it finds (HD modes need component). */
     nc_kernel_set_video(o->video, o->av_pack);
     if (o->video >= 0) {
-        nc_log("hakuX-app", "video flags %08llx, AV pack %d", (unsigned long long)o->video, o->av_pack);
+        nc_log("haku-based-mac-app", "video flags %08llx, AV pack %d", (unsigned long long)o->video, o->av_pack);
     }
     if (o->uncap) {
-        setenv("HAKUX_HLE_UNCAP", "1", 1);
+        setenv("HAKU_BASED_MAC_HLE_UNCAP", "1", 1);
     } else {
-        unsetenv("HAKUX_HLE_UNCAP");
+        unsetenv("HAKU_BASED_MAC_HLE_UNCAP");
     }
     nc_hle_set_pipeline_options(o->async_pipe, o->prebuild);
-    nc_log("hakuX-app", "shaders: asynchronous compilation %s, cached ones built before the game %s",
+    nc_log("haku-based-mac-app", "shaders: asynchronous compilation %s, cached ones built before the game %s",
            o->async_pipe ? "on" : "off", o->prebuild ? "on" : "off");
 }

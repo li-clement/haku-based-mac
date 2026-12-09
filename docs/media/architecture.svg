@@ -30,11 +30,11 @@
   <!-- Layer 1: Desktop Frontend -->
   <rect x="40" y="54" width="880" height="82" rx="12" fill="#0d1e14" stroke="#6fd12a" stroke-width="1.4"/>
   <rect x="40" y="54" width="6" height="82" rx="3" fill="url(#accentBar)"/>
-  <text x="64" y="80" fill="#6fd12a" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700">FRONTEND · macOS Desktop App (hakuX.app) &amp; CLI (xboxrun)</text>
+  <text x="64" y="80" fill="#6fd12a" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700">FRONTEND · macOS Desktop App (haku-based-mac.app) &amp; CLI (xboxrun)</text>
   <rect x="64" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
   <text x="163" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">Cocoa Menu Bar &amp; NSAlert</text>
   <rect x="276" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
-  <text x="375" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">HakuXIdleView &amp; Drag-n-Drop</text>
+  <text x="375" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">Idle View &amp; Drag-n-Drop</text>
   <rect x="488" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
   <text x="587" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">SDL3 Window &amp; Gamepads</text>
   <rect x="700" y="92" width="196" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>

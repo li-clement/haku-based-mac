@@ -1,4 +1,4 @@
-# Building hakuX
+# Building haku-based-mac (Android)
 
 The app (this directory) builds no native code itself: it packs the native
 core's libraries from `app/src/main/jniLibs`. Build the core first, copy its

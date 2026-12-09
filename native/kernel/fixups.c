@@ -1,5 +1,5 @@
 /*
- * hakuX native core — library code that waits on emulated hardware.
+ * haku-based-mac native core — library code that waits on emulated hardware.
  *
  * DirectSound hands the APU's GP DSP a command through a mailbox in memory
  * and spins until the DSP takes it:
@@ -87,7 +87,7 @@ void nc_kernel_title_fixups(NcKernel *k, const HleXbeInfo *xbe)
         }
     }
     if (!apu_spin_on()) {
-        nc_log("hakuX-native", "fixups: DirectSound mailbox waits left spinning (debug.hakux.apuspin=0)");
+        nc_log("haku-based-mac-native", "fixups: DirectSound mailbox waits left spinning (debug.hakux.apuspin=0)");
         return;
     }
     unsigned patched = 0;
@@ -108,14 +108,14 @@ void nc_kernel_title_fixups(NcKernel *k, const HleXbeInfo *xbe)
                 memcpy(site + 1, &rel, 4);
                 site[5] = 0x90;
                 patched++;
-                nc_log("hakuX-native", "fixups: DirectSound mailbox wait at %08x (%s) waits on the APU (stub %08x)",
+                nc_log("haku-based-mac-native", "fixups: DirectSound mailbox wait at %08x (%s) waits on the APU (stub %08x)",
                        va, s->name, stub);
             }
             p += sizeof(k_mailbox_wait);
         }
     }
     if (!patched) {
-        nc_log("hakuX-native", "fixups: no DirectSound mailbox wait found");
+        nc_log("haku-based-mac-native", "fixups: no DirectSound mailbox wait found");
     }
 }
 
@@ -212,7 +212,7 @@ static uint32_t xmv_stub(NcKernel *k, uint32_t m)
     }
     const uint32_t stub = nc_kernel_code_alloc(k, XMV_STUB);
     if (!stub) {
-        nc_log("hakuX-native", "fixups: XMV's stream wait at %08x left as it is (no room for its stub)", m);
+        nc_log("haku-based-mac-native", "fixups: XMV's stream wait at %08x left as it is (no room for its stub)", m);
         return 0;
     }
     xmv_stub_bytes(k, m, stub, b);
@@ -250,7 +250,7 @@ static unsigned section_fixups(NcKernel *k, uint32_t va, uint32_t len, const cha
                 memcpy(site + 1, &rel, 4);
                 memset(site + 5, 0x90, XMV_DEC - XMV_JE - 5);
                 patched++;
-                nc_log("hakuX-native", "fixups: XMV's stream wait at %08x (%s) runs DirectSoundDoWork for a "
+                nc_log("haku-based-mac-native", "fixups: XMV's stream wait at %08x (%s) runs DirectSoundDoWork for a "
                        "stopped stream too (stub %08x)", m, name, stub);
             }
         }

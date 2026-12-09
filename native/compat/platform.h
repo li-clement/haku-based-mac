@@ -1,5 +1,5 @@
 /*
- * hakuX 跨平台原语兼容层：封装 Linux/Android 与 macOS (Darwin) 之间的
+ * haku-based-mac 跨平台原语兼容层：封装 Linux/Android 与 macOS (Darwin) 之间的
  * 线程同步、单调时钟睡眠、线程标识及匿名共享内存等系统差异。
  */
 #ifndef NATIVE_COMPAT_PLATFORM_H
@@ -200,7 +200,7 @@ static inline int nc_create_anon_shm(const char *tag, size_t size)
     }
     /* 若 shm_open 失败或受限，回退到立即解除链接的临时文件 */
     char tmpl[64];
-    snprintf(tmpl, sizeof(tmpl), "/tmp/%s-XXXXXX", tag ? tag : "hakux");
+    snprintf(tmpl, sizeof(tmpl), "/tmp/%s-XXXXXX", tag ? tag : "haku-based-mac");
     fd = mkstemp(tmpl);
     if (fd >= 0) {
         unlink(tmpl);
@@ -215,7 +215,7 @@ static inline int nc_create_anon_shm(const char *tag, size_t size)
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 1u
 #endif
-    const int fd = (int)syscall(__NR_memfd_create, tag ? tag : "hakux-ram", MFD_CLOEXEC);
+    const int fd = (int)syscall(__NR_memfd_create, tag ? tag : "haku-based-mac-ram", MFD_CLOEXEC);
     if (fd < 0) {
         return -1;
     }

@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — push-buffer mode's resources (see pbres.h).
+ * haku-based-mac HLE GPU — push-buffer mode's resources (see pbres.h).
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
@@ -13,6 +13,7 @@
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/vk/quirks.h"
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -218,7 +219,7 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
     yuv_convert(src, pitch, d->w, d->h, d->fmt == HLE_XFMT_UYVY, dst);
     static unsigned s_logged;
     if (s_logged++ < 4) {               /* movies: when their frames start converting */
-        hle_log("hakuX-hle-front", "YUV texture %u: %ux%u %s converted (#%u of 4 logged)", id,
+        hle_log("haku-based-mac-hle-front", "YUV texture %u: %ux%u %s converted (#%u of 4 logged)", id,
                 d->w, d->h, d->fmt == HLE_XFMT_UYVY ? "UYVY" : "YUY2", s_logged);
     }
     HleCmdTex *c = hle_fe_begin(HLE_OP_TEX, sizeof(*c));
@@ -243,7 +244,7 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
     if (!hle_res_from_header(h5[0], h5[3], h5[4], &d) || !hle_res_info(&d, &ri)) {
         static unsigned s_logged;
         if (s_logged++ < 8) {
-            hle_log("hakuX-hle-front", "texture header not understood: %08x %08x %08x %08x "
+            hle_log("haku-based-mac-hle-front", "texture header not understood: %08x %08x %08x %08x "
                     "%08x (not bound; first 8 logged)", h5[0], h5[1], h5[2], h5[3], h5[4]);
         }
         return false;
@@ -253,7 +254,7 @@ static bool tex_desc(const uint32_t h5[5], HleResDesc *dp, HleResInfo *rip)
         static uint32_t s_kinds;
         if (!(s_kinds & (1u << (d.kind & 31)))) {
             s_kinds |= 1u << (d.kind & 31);
-            hle_log("hakuX-hle-front", "texture kind %u not bound (%08x %08x %08x %08x %08x)",
+            hle_log("haku-based-mac-hle-front", "texture kind %u not bound (%08x %08x %08x %08x %08x)",
                     d.kind, h5[0], h5[1], h5[2], h5[3], h5[4]);
         }
         return false;
@@ -282,7 +283,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             }
             if (!s_seen[i]) {
                 s_seen[i] = d.fmt + 1;
-                hle_log("hakuX-hle-front", "texture format 0x%x not uploaded yet (%ux%u kind %u)",
+                hle_log("haku-based-mac-hle-front", "texture format 0x%x not uploaded yet (%ux%u kind %u)",
                         d.fmt, d.w, d.h, d.kind);
                 break;
             }
@@ -374,10 +375,10 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             pos += n;
         }
     }
-    {   /* debug: HAKUX_HLE_TEXDUMP=<id>, that texture's linear texels once */
+    {   /* debug: HAKU_BASED_MAC_HLE_TEXDUMP=<id>, that texture's linear texels once */
         static int64_t want = -2;
         if (want == -2) {
-            const char *e = getenv("HAKUX_HLE_TEXDUMP");
+            const char *e = getenv("HAKU_BASED_MAC_HLE_TEXDUMP");
             want = e ? atoll(e) : -1;
         }
 #ifdef __ANDROID__
@@ -395,7 +396,7 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                                                  hle_host_base_path(), id, oxfmt, d.w, d.h,
                                                  levels);
             g_file_set_contents(p, (const char *)dst, total, NULL);
-            hle_log("hakuX-hle-front", "texdump %s (%u bytes)", p, total);
+            hle_log("haku-based-mac-hle-front", "texdump %s (%u bytes)", p, total);
         }
     }
     HleCmdTex *c = hle_fe_begin(HLE_OP_TEX, sizeof(*c));
@@ -466,6 +467,16 @@ enum {
 enum { VT_POINTS = 0, VT_LINES = 1, VT_LINE_STRIP = 2, VT_TRIS = 3, VT_TRI_STRIP = 4,
        VT_TRI_FAN = 5 };
 
+static bool fan_list(uint32_t pt)
+{
+    return (pt == PT_TRIANGLEFAN || pt == PT_POLYGON) && hle_quirk(HLE_QUIRK_FAN_LISTS);
+}
+
+bool hle_draw_prim_converted(uint32_t pt)
+{
+    return pt == PT_QUADLIST || pt == PT_LINELOOP || fan_list(pt);
+}
+
 uint32_t hle_draw_prim_topology(uint32_t pt)
 {
     switch (pt) {
@@ -476,7 +487,7 @@ uint32_t hle_draw_prim_topology(uint32_t pt)
     case PT_TRIANGLESTRIP:
     case PT_QUADSTRIP:     return VT_TRI_STRIP;    /* same vertex order */
     case PT_TRIANGLEFAN:
-    case PT_POLYGON:       return VT_TRI_FAN;
+    case PT_POLYGON:       return hle_quirk(HLE_QUIRK_FAN_LISTS) ? VT_TRIS : VT_TRI_FAN;
     default:               return VT_TRIS;         /* lists; quads become triangles */
     }
 }
@@ -489,6 +500,9 @@ uint32_t hle_draw_prim_count(uint32_t pt, uint32_t n)
     if (pt == PT_LINELOOP) {
         return n ? n + 1 : 0;
     }
+    if (fan_list(pt)) {
+        return n >= 3 ? (n - 2) * 3 : 0;
+    }
     return n;
 }
 
@@ -500,6 +514,13 @@ void hle_draw_prim_indices(uint32_t pt, const uint16_t *in, uint32_t n, uint32_t
         for (uint32_t q = 0; q + 3 < n; q += 4) {
             *out++ = IN(q); *out++ = IN(q + 1); *out++ = IN(q + 2);
             *out++ = IN(q); *out++ = IN(q + 2); *out++ = IN(q + 3);
+        }
+        return;
+    }
+    if (fan_list(pt)) {
+        /* 按 (0, i+1, i+2) 顺序展开为三角形列表，保持绕序一致且在 provokingVertexLast 开启时激发动点落在 i+2 */
+        for (uint32_t i = 0; i + 2 < n; i++) {
+            *out++ = IN(0); *out++ = IN(i + 1); *out++ = IN(i + 2);
         }
         return;
     }

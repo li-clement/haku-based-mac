@@ -1,11 +1,11 @@
 /*
- * hakuX HLE GPU — Vulkan driver quirks: what a driver gets wrong that the
+ * haku-based-mac HLE GPU — Vulkan driver quirks: what a driver gets wrong that the
  * back end works around. Each quirk is a bit with a name and the drivers it
  * is on for by default, picked from the driver's identity at device
  * creation (quirks.c). A new one is a row in that table and a test of
  * hle_quirk() where the back end works around it.
  *
- * A/B on any driver: HAKUX_HLE_QUIRKS at start, or the live property
+ * A/B on any driver: HAKU_BASED_MAC_HLE_QUIRKS at start, or the live property
  * debug.hakux.quirks: names separated by commas or spaces, "+name" (or the
  * bare name) on and "-name" off on top of the driver's defaults, "+all" /
  * "-all" every quirk. Empty: the driver's defaults.
@@ -87,15 +87,14 @@ enum {
      * the fragment job until the kernel hard-stops it (Mali-G57, Arm's r40p0:
      * VK_ERROR_DEVICE_LOST, "Job Hard-Stopped", GPU fault 0x4002 on job slot
      * 0): W-buffered draws test and store the rasterizer's z instead
-     * (vk/draw.c), as HAKUX_HLE_DBGFLAGS bit 8 does. Read per draw. */
+     * (vk/draw.c), as HAKU_BASED_MAC_HLE_DBGFLAGS bit 8 does. Read per draw. */
     HLE_QUIRK_NO_WBUF = 1u << 13,
-    /* The host wait on a timeline semaphore (vkWaitSemaphores) returns
-     * VK_ERROR_DEVICE_LOST and takes the session down, while the counter
-     * query (vkGetSemaphoreCounterValue) keeps working: the waits poll the
-     * counter in userspace instead (hle_tl_sem_wait, vk/timeline.c). On for
-     * Arm's driver before r40, whose r34p0 lost the device this way on a
-     * Mali-G52 (mid-game, across titles) and on a Mali-G57 (JSRF). */
+    /* Arm 驱动时间线信号量宿主等待异常触发 VK_ERROR_DEVICE_LOST，改为轮询计数器 */
     HLE_QUIRK_NO_SEM_WAIT = 1u << 14,
+    /* 将 TRIANGLE_FAN 与 POLYGON 在前端展开为 TRIANGLE_LIST，规避 MoltenVK 在动态渲染通道中插入 compute 转换 */
+    HLE_QUIRK_FAN_LISTS = 1u << 15,
+    /* 关闭条带合批与动态 primitive restart 切换，规避 Metal 不支持禁用 primitive restart */
+    HLE_QUIRK_NO_BATCH = 1u << 16,
 };
 
 extern uint32_t g_hle_quirks;
@@ -105,7 +104,7 @@ static inline bool hle_quirk(uint32_t q)
     return (g_hle_quirks & q) != 0;
 }
 
-/* The driver's quirks (the device is created), and HAKUX_HLE_QUIRKS. */
+/* The driver's quirks (the device is created), and HAKU_BASED_MAC_HLE_QUIRKS. */
 void hle_quirks_init(VkPhysicalDevice phys);
 
 /* Once a frame: debug.hakux.quirks changed. */

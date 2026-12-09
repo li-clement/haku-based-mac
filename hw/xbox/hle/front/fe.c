@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — front-end command producer.
+ * haku-based-mac HLE GPU — front-end command producer.
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hitch.h"

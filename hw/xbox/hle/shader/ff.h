@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — fixed-function shader generators (spec §5.8 FF; pure).
+ * haku-based-mac HLE GPU — fixed-function shader generators (spec §5.8 FF; pure).
  * Keys are built by the back end from the draw state (render/texture-state
  * arrays + FVF); the generators emit GLSL 4.50 for glslang.
  *
@@ -284,6 +284,34 @@ static inline const char *hle_push_glsl(void)
 #define HLE_ZNORM_GLSL(z, out) \
     "  precise float " out " = " z " * pc.zscale + " z " * (pc.zscale == uintBitsToFloat(0x33800000u) ||\n" \
     "      pc.zscale == uintBitsToFloat(0x37800000u) ? pc.zscale * pc.zscale : 0.0);\n"
+/* 裁剪空间 z（经 w 除后应还原为 zn）：zn * w 与光栅化除法各存在一次舍入，
+ * 在近远平面附近（如 1 附近）float32 的 1 个 ULP 往往已相当于 24 位深度缓冲的 1 步，
+ * 导致共面或仅相差 1 步的图层（墙画/菜单文字与底板）深度反转。向目标值方向最多微调 2 个 ULP。 */
+#define HLE_ZCLIP_GLSL(zn, w, out) \
+    "  precise float " out " = " zn " * " w ";\n" \
+    "  for (int zi = 0; zi < 2; zi++) {\n" \
+    "    precise float zq = " out " / " w ";\n" \
+    "    if (zq != " zn " && " out " != 0.0) " out " = uintBitsToFloat(floatBitsToUint(" out ") +\n" \
+    "        ((zq < " zn ") == (((floatBitsToUint(" out ") ^ floatBitsToUint(" w ")) >> 31) == 0u) ?\n" \
+    "         1u : 0xFFFFFFFFu));\n" \
+    "  }\n"
+/* 按 NV2A 硬件规格执行的单次舍入点积（DP3 补 0、DPH 补 1）：利用 fma 与 two-sum 精确累加
+ * 各项乘积误差，仅在最终输出做一次舍入，避免同位置不同变换行算出的深度出现几步偏差。 */
+#define HLE_NVDOT_GLSL \
+    "float nvdot(vec4 a, vec4 b) {\n" \
+    "  precise vec4 p = a * b;\n" \
+    "  precise vec4 e = fma(a, b, -p);\n" \
+    "  precise float s = p.x + p.y, t = s - p.x;\n" \
+    "  precise float r = (p.x - (s - t)) + (p.y - t);\n" \
+    "  precise float s2 = s + p.z;\n" \
+    "  t = s2 - s;\n" \
+    "  r += (s - (s2 - t)) + (p.z - t);\n" \
+    "  precise float s3 = s2 + p.w;\n" \
+    "  t = s3 - s2;\n" \
+    "  r += (s2 - (s3 - t)) + (p.w - t);\n" \
+    "  precise float o = s3 + (r + ((e.x + e.y) + (e.z + e.w)));\n" \
+    "  return isnan(o) ? dot(a, b) : o;\n" \
+    "}\n"
 /* first in main (derivatives before any discard), stored last */
 #define HLE_WBUF_CALC_GLSL \
     "  float wRaw = vW + uintBitsToFloat(pc.psc[18]) + uintBitsToFloat(pc.psc[19]) *\n" \

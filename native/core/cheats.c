@@ -1,5 +1,5 @@
 /*
- * hakuX native core — cheats (cheats.h; the format in mods/README.md).
+ * haku-based-mac native core — cheats (cheats.h; the format in mods/README.md).
  *
  * Each code line compiles to an op in one pool: a write, an if, else or end.
  * An address is a base and up to four pointer steps ([A]+N reads the 32-bit
@@ -215,12 +215,13 @@ bool nc_cheat_line(const char *line, char *err, size_t errlen)
     }
     Op op;
     memset(&op, 0, sizeof(op));
+    int depth = c->depth;                       /* 若本行通过所有校验，才提交新的嵌套深度 */
     if (!strcmp(word, "else") || !strcmp(word, "end")) {
-        if (!c->depth) {
+        if (!depth) {
             return fail(err, errlen, "no if to close");
         }
         op.kind = word[1] == 'l' ? OP_ELSE : OP_END;
-        c->depth -= op.kind == OP_END;
+        depth -= op.kind == OP_END;
     } else {
         const bool is_if = !strncmp(word, "if", 2);
         const char *t = word + (is_if ? 2 : 1);
@@ -249,18 +250,20 @@ bool nc_cheat_line(const char *line, char *err, size_t errlen)
             return fail(err, errlen, "bad value");
         }
         if (is_if) {
-            if (c->depth >= DEPTH_MAX) {
+            if (depth >= DEPTH_MAX) {
                 return fail(err, errlen, "ifs nested too deep");
             }
-            c->depth++;
+            depth++;
         }
     }
     p = skip_ws(p);
     if (*p && *p != '#') {
         return fail(err, errlen, "extra text");
     }
+    /* 被拒绝的代码行不能破坏已记录的指令数与嵌套深度 */
     g_ops[g_nops++] = op;
     c->n++;
+    c->depth = depth;
     return true;
 }
 
@@ -361,6 +364,9 @@ static unsigned run_one(Cheat *c, const NcCheatMem *m)
             bool taken = false;
             uint32_t va;
             uint8_t b[4];
+            if (sp == DEPTH_MAX) {
+                return wrote;                   /* 防止栈溢出 */
+            }
             if (active) {
                 if (resolve(m, &op->a, &va) && m->read(m->opaque, va, b, op->width)) {
                     taken = compare(op, load(b, op->width));

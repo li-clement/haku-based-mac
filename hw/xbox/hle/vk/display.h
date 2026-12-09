@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — the display images (spec §5.11): the frames the render
+ * haku-based-mac HLE GPU — the display images (spec §5.11): the frames the render
  * thread writes at its swaps, and the window's presenter (vk/swapchain.c)
  * shows. Slot states are shared by the render thread (write), the timeline
  * watcher (complete), the DPC on the vCPU thread (present) and the window's
@@ -22,6 +22,10 @@ void hle_disp_setup(void);
 /* Render thread (CONFIG_VULKAN builds only). */
 int hle_disp_init(uint32_t w, uint32_t h);
 int hle_disp_begin_write(uint32_t swap_id, uint64_t value);
+/* 渲染线程完成命令提交后调用：正式发布该槽位（含延迟上屏提升） */
+void hle_disp_commit_write(int slot);
+/* 渲染线程因源表面无效等原因未向该槽位写入时调用：释放独占槽位 */
+void hle_disp_abort_write(int slot);
 void hle_disp_size(uint32_t *w, uint32_t *h);
 /* Watcher thread. */
 void hle_disp_on_complete(uint64_t completed);

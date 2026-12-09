@@ -1,15 +1,16 @@
 /*
- * hakuX native core — a run's options, the arguments a front end passes on
+ * haku-based-mac native core — a run's options, the arguments a front end passes on
  * (the app's NativeCoreActivity.getArguments, xboxrun's command line):
  *
  *   uncap            every frame presented at once, without waiting for
- *                    vblank (the HLE GPU's HAKUX_HLE_UNCAP)
+ *                    vblank (the HLE GPU's HAKU_BASED_MAC_HLE_UNCAP)
  *   relaunch         a title's reboot into another of its XBEs
  *   loadstate=FILE   boot into a savestate (native/state)
+ *   xcheat=FILE|ON   a cheat file (.etm, .xbtf: native/core/xcheat.h)
  *   mods=FILE        the run's mods and cheats (native/core/mods.h)
  *   version=NAME     the core's version, recorded in savestates
  *   scale=N          the render scale
- *   asyncpipe=0|1    asynchronous shader compilation (on when absent)
+ *   asyncpipe=0|1    asynchronous shader compilation (off by default to avoid flicker)
  *   prebuild=0|1     the cached shaders built before the game (on)
  *   pads=MASK        the players with a controller plugged in (hex, bit n
  *                    player n + 1; default player 1)

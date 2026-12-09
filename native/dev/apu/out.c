@@ -1,5 +1,5 @@
 /*
- * hakuX native core — the APU's output: 48 kHz 16-bit stereo on AAudio.
+ * haku-based-mac native core — the APU's output: 48 kHz 16-bit stereo on AAudio.
  *
  * The frame thread pushes each EP frame (256 samples, 1024 bytes) into a
  * ring; AAudio's data callback drains it. One producer and one consumer, so
@@ -134,7 +134,7 @@ static bool start_locked(void)
 {
     const aaudio_result_t r = AAudioStream_requestStart(g_out.stream);
     if (r != AAUDIO_OK) {
-        nc_log("hakuX-apu", "output stream: start failed (%s)", AAudio_convertResultToText(r));
+        nc_log("haku-based-mac-apu", "output stream: start failed (%s)", AAudio_convertResultToText(r));
     }
     return r == AAUDIO_OK;
 }
@@ -178,13 +178,13 @@ static void *reopen_thread(void *arg)
                 }
                 pthread_mutex_unlock(&g_out.mu);
                 if (ok) {
-                    nc_log("hakuX-apu", "output stream open again");
+                    nc_log("haku-based-mac-apu", "output stream open again");
                     return NULL;
                 }
                 AAudioStream_close(s);
             } else if (!said) {
                 said = true;
-                nc_log("hakuX-apu", "no output stream (AAudio: %s); draining without sound, "
+                nc_log("haku-based-mac-apu", "no output stream (AAudio: %s); draining without sound, "
                        "trying again each second", AAudio_convertResultToText(r));
             }
         }
@@ -220,7 +220,7 @@ static void on_error(AAudioStream *s, void *user, aaudio_result_t error)
     const bool current = s == g_out.stream;
     pthread_mutex_unlock(&g_out.mu);
     if (current && reopen()) {
-        nc_log("hakuX-apu", "output stream lost (%s); opening it again",
+        nc_log("haku-based-mac-apu", "output stream lost (%s); opening it again",
                AAudio_convertResultToText(error));
     }
 }
@@ -356,13 +356,13 @@ int apu_out_open(int capacity_bytes, int samples, pthread_cond_t *wake)
             AudioQueueDispose(q, true);
             g_out.aq = NULL;
         } else {
-            nc_log("hakuX-apu", "macOS AudioQueue 已就绪 (%d Hz, %d samples/buf%s)",
+            nc_log("haku-based-mac-apu", "macOS AudioQueue 已就绪 (%d Hz, %d samples/buf%s)",
                    OUT_RATE, samples, g_out.app_paused ? ", 初始暂停" : "");
         }
     }
     pthread_mutex_unlock(&g_out.mu);
     if (!ok) {
-        nc_log("hakuX-apu", "macOS 音频启用静音排空模式 (OSStatus=%d)", (int)st);
+        nc_log("haku-based-mac-apu", "macOS 音频启用静音排空模式 (OSStatus=%d)", (int)st);
         pthread_t t;
         apu_thread_start(&t, "apu.drain", mac_drain_thread, NULL, false);
     }

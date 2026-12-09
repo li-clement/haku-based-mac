@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 将 hakux_mac 打包为独立可分发的 macOS 应用程序包 (hakuX.app)
+# 将 haku-based-mac 打包为独立可分发的 macOS 应用程序包 (haku-based-mac.app)
 set -euo pipefail
 
 BIN_PATH="$1"
@@ -20,14 +20,14 @@ ICD_DIR="$RES_DIR/vulkan/icd.d"
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$FW_DIR" "$ICD_DIR"
 
-cp "$BIN_PATH" "$MACOS_DIR/hakux_mac"
-chmod 755 "$MACOS_DIR/hakux_mac"
+cp "$BIN_PATH" "$MACOS_DIR/haku-based-mac"
+chmod 755 "$MACOS_DIR/haku-based-mac"
 cp "$REPO_DIR/native/app/Info.plist" "$CONTENTS/Info.plist"
 
 # 1. 基于仓库现有高清图标生成标准 macOS AppIcon.icns
 ICON_SRC="$REPO_DIR/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
 if [ -f "$ICON_SRC" ] && command -v iconutil >/dev/null 2>&1; then
-  TMP_ICONSET="$(mktemp -d /tmp/hakux_icon.XXXXXX)/AppIcon.iconset"
+  TMP_ICONSET="$(mktemp -d /tmp/haku_based_mac_icon.XXXXXX)/AppIcon.iconset"
   mkdir -p "$TMP_ICONSET"
   for sz in 16 32 128 256 512; do
     sips -z "$sz" "$sz" "$ICON_SRC" --out "$TMP_ICONSET/icon_${sz}x${sz}.png" >/dev/null 2>&1
@@ -37,6 +37,14 @@ if [ -f "$ICON_SRC" ] && command -v iconutil >/dev/null 2>&1; then
   iconutil -c icns "$TMP_ICONSET" -o "$RES_DIR/AppIcon.icns"
   rm -rf "$(dirname "$TMP_ICONSET")"
 fi
+
+# 1.5 内置金手指与补丁数据库（.etm / .xbtf、cheats.txt、mods）
+for res in cheats mods; do
+  if [ -d "$REPO_DIR/$res" ]; then
+    cp -R "$REPO_DIR/$res" "$RES_DIR/$res"
+    find "$RES_DIR/$res" -name '.DS_Store' -delete
+  fi
+done
 
 # 2. 收集并重定位非系统动态库（如 Homebrew libfmt）至 Frameworks 目录
 fix_non_system_deps() {
@@ -56,7 +64,7 @@ fix_non_system_deps() {
   done
 }
 
-fix_non_system_deps "$MACOS_DIR/hakux_mac"
+fix_non_system_deps "$MACOS_DIR/haku-based-mac"
 
 # 3. 内嵌 Vulkan Loader 与 MoltenVK 后端，确保脱离 VulkanSDK 独立运行
 SDK_ROOT="${VULKAN_SDK:-}"

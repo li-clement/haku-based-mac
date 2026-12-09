@@ -1,5 +1,5 @@
 /*
- * hakuX 原生核心 macOS 桌面前端 (hakux_mac)：
+ * haku-based-mac 原生核心 macOS 桌面前端 (haku-based-mac)：
  * 1. 基于 SDL3 创建支持 Metal 与 Retina 高像素密度的桌面窗口，提取 CAMetalLayer
  *    作为 HleMacWindow 交给 HLE GPU 的 Vulkan Swapchain 呈帧器绘制；
  * 2. 通过 macOS CoreVideo CVDisplayLink 将显示器刷新时钟接入 NV2A；
@@ -8,6 +8,7 @@
  * 5. 提供暂停、静音、快速存档、画面比例、FXAA、SGSR 上采样与全屏热键。
  */
 #include "native/app/app.h"
+#include "native/app/mac_cheats.h"
 #include "native/app/mac_menu.h"
 #include "native/compat/platform.h"
 #include "native/compat/sigctx.h"
@@ -332,14 +333,14 @@ static void attach_gamepad(SDL_JoystickID id)
         if (!g_pads[i]) {
             SDL_Gamepad *gp = SDL_OpenGamepad(id);
             if (!gp) {
-                nc_log("hakuX-app", "手柄打开失败 (id=%u): %s", (unsigned)id, SDL_GetError());
+                nc_log("haku-based-mac-app", "手柄打开失败 (id=%u): %s", (unsigned)id, SDL_GetError());
                 return;
             }
             g_pads[i] = gp;
             g_pad_ids[i] = SDL_GetGamepadID(gp);
             g_rumble_l[i] = g_rumble_r[i] = 0;
             const char *name = SDL_GetGamepadName(gp);
-            nc_log("hakuX-app", "手柄已接入 Player %u: %s", i + 1, name ? name : "未知手柄");
+            nc_log("haku-based-mac-app", "手柄已接入 Player %u: %s", i + 1, name ? name : "未知手柄");
             sync_ohci_pad_mask();
             return;
         }
@@ -351,7 +352,7 @@ static void detach_gamepad(SDL_JoystickID id)
     for (unsigned i = 0; i < 4; i++) {
         if (g_pads[i] && g_pad_ids[i] == id) {
             const char *name = SDL_GetGamepadName(g_pads[i]);
-            nc_log("hakuX-app", "手柄已断开 Player %u: %s", i + 1, name ? name : "未知手柄");
+            nc_log("haku-based-mac-app", "手柄已断开 Player %u: %s", i + 1, name ? name : "未知手柄");
             SDL_CloseGamepad(g_pads[i]);
             g_pads[i] = NULL;
             g_pad_ids[i] = 0;
@@ -366,7 +367,7 @@ static void detach_gamepad(SDL_JoystickID id)
 static void dump_guest_bytes(const NcVm *vm, const char *what, uint32_t va, unsigned len)
 {
     char buf[512];
-    int n = snprintf(buf, sizeof(buf), "hakuX-mac:   %s %08x:", what, va);
+    int n = snprintf(buf, sizeof(buf), "haku-based-mac:   %s %08x:", what, va);
     for (unsigned i = 0; i < len && n < (int)sizeof(buf) - 4; i++) {
         if (nc_vm_phys(vm, va + i) == UINT32_MAX) {
             n += snprintf(buf + n, sizeof(buf) - (size_t)n, " ..");
@@ -389,14 +390,14 @@ static void on_fault(int sig, siginfo_t *info, void *ctx)
     const uint32_t eip = g_core.cpu ? nc_cpu_guest_eip_at(g_core.cpu, host_pc) : 0;
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
-                     "hakuX-mac: 未恢复故障 sig=%d host_pc=%llx sp=%llx addr=%p guest_addr=%s%llx guest_eip=%08x\n",
+                     "haku-based-mac: 未恢复故障 sig=%d host_pc=%llx sp=%llx addr=%p guest_addr=%s%llx guest_eip=%08x\n",
                      sig, (unsigned long long)host_pc, (unsigned long long)host_sp, info->si_addr,
                      guest == UINT64_MAX ? "host:" : "",
                      (unsigned long long)(guest == UINT64_MAX ? 0 : guest), eip);
     write(2, buf, (size_t)n);
     Dl_info dl;
     if (!eip && dladdr((void *)host_pc, &dl) && dl.dli_fbase) {
-        n = snprintf(buf, sizeof(buf), "hakuX-mac:   host %s+0x%llx (%s)\n", dl.dli_fname,
+        n = snprintf(buf, sizeof(buf), "haku-based-mac:   host %s+0x%llx (%s)\n", dl.dli_fname,
                      (unsigned long long)(host_pc - (uintptr_t)dl.dli_fbase),
                      dl.dli_sname ? dl.dli_sname : "?");
         write(2, buf, (size_t)n);
@@ -441,10 +442,10 @@ static void *quicksave_thread(void *arg)
     const char *err = nc_state_save(g_quicksave_path);
     pthread_mutex_lock(&g_save_msg_mu);
     if (!err) {
-        nc_log("hakuX-app", "快速存档完成: %s", g_quicksave_path);
+        nc_log("haku-based-mac-app", "快速存档完成: %s", g_quicksave_path);
         snprintf(g_save_msg, sizeof(g_save_msg), "Saved");
     } else {
-        nc_log("hakuX-app", "快速存档失败: %s", err);
+        nc_log("haku-based-mac-app", "快速存档失败: %s", err);
         snprintf(g_save_msg, sizeof(g_save_msg), "SaveErr: %.64s", err);
     }
     g_save_msg_until_ms = mono_ms() + 2500ull;
@@ -456,7 +457,7 @@ static void *quicksave_thread(void *arg)
 static void trigger_quicksave(void)
 {
     if (SDL_GetAtomicInt(&g_core_state) != 1) {
-        nc_log("hakuX-app", "快速存档跳过：模拟核心未处于运行状态");
+        nc_log("haku-based-mac-app", "快速存档跳过：模拟核心未处于运行状态");
         return;
     }
     if (!hle_pb_active()) {
@@ -464,7 +465,7 @@ static void trigger_quicksave(void)
         snprintf(g_save_msg, sizeof(g_save_msg), "SaveErr: NotPB");
         g_save_msg_until_ms = mono_ms() + 2000ull;
         pthread_mutex_unlock(&g_save_msg_mu);
-        nc_log("hakuX-app", "快速存档跳过：当前仅支持 push-buffer 模式存档");
+        nc_log("haku-based-mac-app", "快速存档跳过：当前仅支持 push-buffer 模式存档");
         return;
     }
     if (!SDL_CompareAndSwapAtomicInt(&g_save_busy, 0, 1)) {
@@ -481,9 +482,9 @@ static void trigger_quicksave(void)
 static void *core_thread(void *arg)
 {
     (void)arg;
-    nc_set_current_thread_name("hakux.cpu");
+    nc_set_current_thread_name("haku-based.cpu");
     if (!nc_core_boot(&g_core, g_disc_fd)) {
-        nc_log("hakuX-app", "core: 启动失败%s%s", nc_hle_fatal() ? ": " : "",
+        nc_log("haku-based-mac-app", "core: 启动失败%s%s", nc_hle_fatal() ? ": " : "",
                nc_hle_fatal() ? nc_hle_fatal() : "");
         if (!nc_hle_fatal()) {
             nc_hle_set_fatal(NC_FATAL_BOOT, "Xbox 镜像引导失败");
@@ -494,7 +495,7 @@ static void *core_thread(void *arg)
     }
     SDL_SetAtomicInt(&g_core_state, 1);
     nc_core_run(&g_core);
-    nc_log("hakuX-app", "core: 模拟线程已结束");
+    nc_log("haku-based-mac-app", "core: 模拟线程已结束");
     SDL_SetAtomicInt(&g_core_state, -1);
     return NULL;
 }
@@ -559,6 +560,8 @@ static void sync_menu_state(bool fullscreen, const char *data_dir)
         .upscale = g_cur_upscale,
         .fullscreen = fullscreen,
         .has_quicksave = g_quicksave_path[0] && access(g_quicksave_path, F_OK) == 0,
+        .cheats_enabled = nc_mac_cheats_enabled_count(),
+        .cheats_available = nc_mac_cheats_item_count(),
         .data_dir = data_dir,
     };
     nc_mac_menu_sync(&st);
@@ -585,19 +588,36 @@ static void configure_bundle_env(void)
     snprintf(vk_lib, sizeof(vk_lib), "%s/Frameworks/libvulkan.1.dylib", contents_dir);
     snprintf(icd, sizeof(icd), "%s/Resources/vulkan/icd.d/MoltenVK_icd.json", contents_dir);
     if (access(vk_lib, R_OK) == 0) {
-        setenv("HAKUX_VULKAN_LIB", vk_lib, 0);
+        setenv("HAKU_BASED_MAC_VULKAN_LIB", vk_lib, 0);
     }
     if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES") && access(icd, R_OK) == 0) {
         setenv("VK_DRIVER_FILES", icd, 0);
+    }
+    /* 禁用 Metal fast-math 以保持 nvdot / zclip / isnan 精度，并开启警告级 MoltenVK 日志 */
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
+    setenv("MVK_CONFIG_LOG_LEVEL", "2", 0);
+}
+
+/* 当前可执行文件的真实路径，用于定位 App 包内的金手指资源 */
+static void current_exe_path(char *out, size_t cap)
+{
+    char exe[PATH_MAX] = "";
+    uint32_t sz = sizeof(exe);
+    out[0] = 0;
+    if (_NSGetExecutablePath(exe, &sz) != 0) {
+        return;
+    }
+    if (!realpath(exe, out)) {
+        snprintf(out, cap, "%s", exe);
     }
 }
 
 static void print_usage(void)
 {
     printf(
-        "用法: hakux_mac <disc.iso | dash | none> [选项...]\n"
+        "用法: haku-based-mac <disc.iso | dash | none> [选项...]\n"
         "\n桌面选项:\n"
-        "  hdd=DIR                 指定 Xbox 虚拟硬盘目录（默认 ~/Library/Application Support/hakuX/hdd）\n"
+        "  hdd=DIR                 指定 Xbox 虚拟硬盘目录（默认 ~/Library/Application Support/haku-based-mac/hdd）\n"
         "  aspect=auto|4:3|16:9|stretch  显示比例（默认 auto）\n"
         "  fxaa=0|1                是否开启 FXAA 后处理抗锯齿（默认 0）\n"
         "  upscale=bilinear|sgsr   画面放大算法（默认 bilinear）\n"
@@ -609,6 +629,9 @@ static void print_usage(void)
         "\n透传核心选项:\n"
         "  scale=N  video=HEX  avpack=hdtv|standard|svideo|scart|vga  lang=N\n"
         "  uncap    asyncpipe=0|1  prebuild=0|1  loadstate=FILE  mods=FILE\n"
+        "  xcheat=FILE|STATES  启用 .etm/.xbtf 金手指文件（STATES 为每个选项的 1/0 序列）\n"
+        "  cheat=NAME          启用 cheats.txt 中的实时代码（NAME=* 表示全部）\n"
+        "  cheats_dir=DIR      指定内置金手指目录（默认 App 内 Resources/cheats）\n"
         "  pads=HEX net=off|nat|lan|kai  relaunch  dash\n"
         "\n快捷键:\n"
         "  WASD / 方向键  左摇杆 / 十字键       J,K,U,I (Z,X,C,V)  A, B, X, Y\n"
@@ -618,7 +641,8 @@ static void print_usage(void)
         "  F1 / Cmd+P     暂停/恢复              F2 / Cmd+M         静音开关\n"
         "  F5             快速存档               F6                 切换显示比例\n"
         "  F7             FXAA 开关              F8                 切换 Bilinear/SGSR\n"
-        "  F11 / Cmd+F    全屏开关               Esc / Cmd+Q        退出\n");
+        "  F11 / Cmd+F    全屏开关               Esc / Cmd+Q        退出\n"
+        "  Cmd+K          金手指管理器\n");
 }
 
 int main(int argc, char **argv)
@@ -661,9 +685,9 @@ int main(int argc, char **argv)
     const char *home = getenv("HOME");
     char hdd[PATH_MAX];
     if (home && home[0]) {
-        snprintf(hdd, sizeof(hdd), "%s/Library/Application Support/hakuX/hdd", home);
+        snprintf(hdd, sizeof(hdd), "%s/Library/Application Support/haku-based-mac/hdd", home);
     } else {
-        snprintf(hdd, sizeof(hdd), "/tmp/hakux-native/hdd");
+        snprintf(hdd, sizeof(hdd), "/tmp/haku-based-mac/hdd");
     }
 
     int win_w = 1280, win_h = 720;
@@ -672,6 +696,11 @@ int main(int argc, char **argv)
     bool is_dash = false;
     uint64_t autoclose_ms = 0;
     uint64_t stop_frames = 0;
+    /* 金手指相关命令行参数（交给 mac_cheats 统一解析与持久化） */
+    const char *cli_xcheats[16], *cli_cheats[64];
+    int n_cli_xcheats = 0, n_cli_cheats = 0;
+    bool cli_has_mods = false;
+    const char *cli_cheats_dir = NULL;
 
     NcOptions opt;
     nc_options_init(&opt);
@@ -689,7 +718,7 @@ int main(int argc, char **argv)
         if (g_disc_fd < 0) {
             char detail[PATH_MAX + 128];
             snprintf(detail, sizeof(detail), "无法打开文件：\n%s\n\n原因：%s", disc, strerror(errno));
-            fprintf(stderr, "hakux_mac: 无法打开镜像 %s: %s\n", disc, strerror(errno));
+            fprintf(stderr, "haku-based-mac: 无法打开镜像 %s: %s\n", disc, strerror(errno));
             nc_mac_show_error("无法打开游戏镜像", detail);
             return 2;
         }
@@ -703,6 +732,23 @@ int main(int argc, char **argv)
         if (!strcmp(arg, "dash")) {
             is_dash = true;
         }
+        if (!strncmp(arg, "xcheat=", 7)) {
+            if (n_cli_xcheats < 16) {
+                cli_xcheats[n_cli_xcheats++] = arg + 7;
+            }
+            continue;
+        }
+        if (!strncmp(arg, "cheat=", 6)) {
+            if (n_cli_cheats < 64) {
+                cli_cheats[n_cli_cheats++] = arg + 6;
+            }
+            continue;
+        }
+        if (!strncmp(arg, "cheats_dir=", 11)) {
+            cli_cheats_dir = arg + 11;
+            continue;
+        }
+        cli_has_mods |= !strncmp(arg, "mods=", 5);
         if (nc_option(&opt, arg)) {
             continue;
         }
@@ -737,7 +783,7 @@ int main(int argc, char **argv)
         } else if (!strncmp(arg, "frames=", 7)) {
             stop_frames = strtoull(arg + 7, NULL, 10);
         } else {
-            fprintf(stderr, "hakux_mac: 未知参数 %s\n", arg);
+            fprintf(stderr, "haku-based-mac: 未知参数 %s\n", arg);
             if (g_disc_fd >= 0) {
                 close(g_disc_fd);
             }
@@ -747,7 +793,7 @@ int main(int argc, char **argv)
 
     make_hdd(hdd);
     nc_io_set_hdd_root(hdd);
-    setenv("HAKUX_HLE_MODE", "replace", 0);
+    setenv("HAKU_BASED_MAC_HLE_MODE", "replace", 0);
 
     char base_parent[PATH_MAX];
     compute_parent_dir(hdd, base_parent, sizeof(base_parent));
@@ -757,7 +803,23 @@ int main(int argc, char **argv)
     snprintf(g_quicksave_path, sizeof(g_quicksave_path), "%s/quicksave.hxs", state_dir);
     mkdir_p(hle_dir);
     mkdir_p(state_dir);
-    setenv("HAKUX_NATIVE_BASE", hle_dir, 0);
+    setenv("HAKU_BASED_MAC_NATIVE_BASE", hle_dir, 0);
+    if (g_has_game) {
+        char log_path[PATH_MAX];
+        snprintf(log_path, sizeof(log_path), "%s/haku-based-mac.log", base_parent);
+        nc_log_open_file(log_path);
+    }
+
+    /* 金手指：定位内置/用户目录，游戏模式下载入配置并把启用项交给核心（必须在核心引导之前） */
+    {
+        char exe_real[PATH_MAX];
+        current_exe_path(exe_real, sizeof(exe_real));
+        nc_mac_cheats_init(base_parent, exe_real, cli_cheats_dir);
+        if (g_has_game && g_disc_fd >= 0) {
+            nc_mac_cheats_prepare_boot(g_disc_fd, cli_xcheats, n_cli_xcheats, cli_cheats, n_cli_cheats,
+                                       cli_has_mods);
+        }
+    }
 
     nc_options_apply(&opt);
     nc_present_set_aspect(g_cur_aspect);
@@ -765,12 +827,12 @@ int main(int argc, char **argv)
     nc_present_set_upscale(g_cur_upscale);
     nc_present_set_widescreen(opt.video >= 0 && (opt.video & NC_VIDEO_WIDESCREEN));
 
-    nc_log("hakuX-app", "macOS 桌面前端启动: mode=%s disc=%s hdd=%s window=%dx%d aspect=%s fxaa=%d upscale=%s",
+    nc_log("haku-based-mac-app", "macOS 桌面前端启动: mode=%s disc=%s hdd=%s window=%dx%d aspect=%s fxaa=%d upscale=%s",
            g_has_game ? "game" : "idle", disc, hdd, win_w, win_h, aspect_label(g_cur_aspect), g_cur_fxaa,
            g_cur_upscale == NC_UPSCALE_SGSR ? "sgsr" : "bilinear");
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        fprintf(stderr, "hakux_mac: SDL_Init 失败: %s\n", SDL_GetError());
+        fprintf(stderr, "haku-based-mac: SDL_Init 失败: %s\n", SDL_GetError());
         if (g_disc_fd >= 0) {
             close(g_disc_fd);
         }
@@ -780,11 +842,11 @@ int main(int argc, char **argv)
     const SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                    (g_has_game ? SDL_WINDOW_METAL : 0) |
                                    (fullscreen ? SDL_WINDOW_FULLSCREEN : 0);
-    SDL_Window *win = SDL_CreateWindow(g_has_game ? "hakuX" : "hakuX | 等待加载游戏镜像", win_w, win_h, wflags);
+    SDL_Window *win = SDL_CreateWindow(g_has_game ? "haku-based-mac" : "haku-based-mac | 等待加载游戏镜像", win_w, win_h, wflags);
     if (!win) {
         char detail[512];
         snprintf(detail, sizeof(detail), "SDL_CreateWindow 失败：%s", SDL_GetError());
-        fprintf(stderr, "hakux_mac: %s\n", detail);
+        fprintf(stderr, "haku-based-mac: %s\n", detail);
         if (!autoclose_ms && !stop_frames) {
             nc_mac_show_error("无法创建桌面窗口", detail);
         }
@@ -803,7 +865,7 @@ int main(int argc, char **argv)
         if (!metal_view || !metal_layer) {
             char detail[512];
             snprintf(detail, sizeof(detail), "无法初始化 CAMetalLayer：%s", SDL_GetError());
-            fprintf(stderr, "hakux_mac: %s\n", detail);
+            fprintf(stderr, "haku-based-mac: %s\n", detail);
             if (!autoclose_ms && !stop_frames) {
                 nc_mac_show_error("无法初始化 Metal 视图", detail);
             }
@@ -839,6 +901,8 @@ int main(int argc, char **argv)
             .upscale = g_cur_upscale,
             .fullscreen = fullscreen,
             .has_quicksave = access(g_quicksave_path, F_OK) == 0,
+            .cheats_enabled = nc_mac_cheats_enabled_count(),
+            .cheats_available = nc_mac_cheats_item_count(),
             .data_dir = base_parent,
         };
         nc_mac_menu_init(&mst);
@@ -873,7 +937,7 @@ int main(int argc, char **argv)
         pthread_attr_setstacksize(&attr, 16u << 20);
         pthread_t core_th;
         if (pthread_create(&core_th, &attr, core_thread, NULL) != 0) {
-            fprintf(stderr, "hakux_mac: 无法创建核心线程\n");
+            fprintf(stderr, "haku-based-mac: 无法创建核心线程\n");
             pthread_attr_destroy(&attr);
             nc_vsync_stop();
             nc_present_drop();
@@ -931,29 +995,29 @@ int main(int argc, char **argv)
                     g_cur_paused = !g_cur_paused;
                     nc_kernel_set_paused(&g_core.kernel, g_cur_paused);
                     nc_audio_set_paused(g_cur_paused || g_cur_muted);
-                    nc_log("hakuX-app", "模拟状态: %s", g_cur_paused ? "已暂停" : "已恢复");
+                    nc_log("haku-based-mac-app", "模拟状态: %s", g_cur_paused ? "已暂停" : "已恢复");
                     sync_menu_state(fullscreen, base_parent);
                 } else if (kc == SDLK_F2) {
                     g_cur_muted = !g_cur_muted;
                     nc_audio_set_paused(g_cur_paused || g_cur_muted);
-                    nc_log("hakuX-app", "音频静音: %s", g_cur_muted ? "开启" : "关闭");
+                    nc_log("haku-based-mac-app", "音频静音: %s", g_cur_muted ? "开启" : "关闭");
                     sync_menu_state(fullscreen, base_parent);
                 } else if (kc == SDLK_F5) {
                     trigger_quicksave();
                 } else if (kc == SDLK_F6) {
                     g_cur_aspect = (g_cur_aspect + 1) % 4;
                     nc_present_set_aspect(g_cur_aspect);
-                    nc_log("hakuX-app", "显示比例切换: %s", aspect_label(g_cur_aspect));
+                    nc_log("haku-based-mac-app", "显示比例切换: %s", aspect_label(g_cur_aspect));
                     sync_menu_state(fullscreen, base_parent);
                 } else if (kc == SDLK_F7) {
                     g_cur_fxaa = !g_cur_fxaa;
                     nc_present_set_fxaa(g_cur_fxaa);
-                    nc_log("hakuX-app", "FXAA 抗锯齿: %s", g_cur_fxaa ? "开启" : "关闭");
+                    nc_log("haku-based-mac-app", "FXAA 抗锯齿: %s", g_cur_fxaa ? "开启" : "关闭");
                     sync_menu_state(fullscreen, base_parent);
                 } else if (kc == SDLK_F8) {
                     g_cur_upscale = (g_cur_upscale == NC_UPSCALE_BILINEAR) ? NC_UPSCALE_SGSR : NC_UPSCALE_BILINEAR;
                     nc_present_set_upscale(g_cur_upscale);
-                    nc_log("hakuX-app", "画面上采样切换: %s",
+                    nc_log("haku-based-mac-app", "画面上采样切换: %s",
                            g_cur_upscale == NC_UPSCALE_SGSR ? "SGSR" : "Bilinear");
                     sync_menu_state(fullscreen, base_parent);
                 } else if (kc == SDLK_F11) {
@@ -1016,13 +1080,13 @@ int main(int argc, char **argv)
                 g_cur_paused = !g_cur_paused;
                 nc_kernel_set_paused(&g_core.kernel, g_cur_paused);
                 nc_audio_set_paused(g_cur_paused || g_cur_muted);
-                nc_log("hakuX-app", "模拟状态: %s", g_cur_paused ? "已暂停" : "已恢复");
+                nc_log("haku-based-mac-app", "模拟状态: %s", g_cur_paused ? "已暂停" : "已恢复");
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_TOGGLE_MUTE:
                 g_cur_muted = !g_cur_muted;
                 nc_audio_set_paused(g_cur_paused || g_cur_muted);
-                nc_log("hakuX-app", "音频静音: %s", g_cur_muted ? "开启" : "关闭");
+                nc_log("haku-based-mac-app", "音频静音: %s", g_cur_muted ? "开启" : "关闭");
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_QUICKSAVE:
@@ -1037,25 +1101,25 @@ int main(int argc, char **argv)
                              : (mact == NC_MENU_ASPECT_STRETCH) ? NC_ASPECT_STRETCH
                                                                 : NC_ASPECT_AUTO;
                 nc_present_set_aspect(g_cur_aspect);
-                nc_log("hakuX-app", "显示比例切换: %s", aspect_label(g_cur_aspect));
+                nc_log("haku-based-mac-app", "显示比例切换: %s", aspect_label(g_cur_aspect));
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_TOGGLE_FXAA:
                 g_cur_fxaa = !g_cur_fxaa;
                 nc_present_set_fxaa(g_cur_fxaa);
-                nc_log("hakuX-app", "FXAA 抗锯齿: %s", g_cur_fxaa ? "开启" : "关闭");
+                nc_log("haku-based-mac-app", "FXAA 抗锯齿: %s", g_cur_fxaa ? "开启" : "关闭");
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_UPSCALE_BILINEAR:
                 g_cur_upscale = NC_UPSCALE_BILINEAR;
                 nc_present_set_upscale(g_cur_upscale);
-                nc_log("hakuX-app", "画面上采样切换: Bilinear");
+                nc_log("haku-based-mac-app", "画面上采样切换: Bilinear");
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_UPSCALE_SGSR:
                 g_cur_upscale = NC_UPSCALE_SGSR;
                 nc_present_set_upscale(g_cur_upscale);
-                nc_log("hakuX-app", "画面上采样切换: SGSR");
+                nc_log("haku-based-mac-app", "画面上采样切换: SGSR");
                 sync_menu_state(fullscreen, base_parent);
                 break;
             case NC_MENU_TOGGLE_FULLSCREEN:
@@ -1120,7 +1184,7 @@ int main(int argc, char **argv)
                 const int fatal_kind = nc_hle_fatal_kind();
                 if (!fatal_logged && fatal_msg) {
                     fatal_logged = true;
-                    nc_log("hakuX-app", "致命错误 (kind=%d): %s", fatal_kind, fatal_msg);
+                    nc_log("haku-based-mac-app", "致命错误 (kind=%d): %s", fatal_kind, fatal_msg);
                 }
                 if (SDL_GetAtomicInt(&g_boot_failed)) {
                     exit_code = fatal_kind == NC_FATAL_STATE ? 8 : 1;
@@ -1170,17 +1234,18 @@ int main(int argc, char **argv)
                 pthread_mutex_unlock(&g_save_msg_mu);
                 char title[256];
                 snprintf(title, sizeof(title),
-                         "hakuX | %.1f FPS (%.1f ms) | %s | %s%s%s%s%s",
+                         "haku-based-mac | %.1f FPS (%.1f ms) | %s | %s%s%s%s%s%s",
                          fps, avg_ms, aspect_label(g_cur_aspect),
                          g_cur_upscale == NC_UPSCALE_SGSR ? "SGSR" : "Bilinear",
                          g_cur_fxaa ? "+FXAA" : "",
                          g_cur_paused ? " [PAUSED]" : "",
                          g_cur_muted ? " [MUTE]" : "",
+                         nc_mac_cheats_enabled_count() > 0 ? " [CHEATS]" : "",
                          save_note);
                 SDL_SetWindowTitle(win, title);
             } else {
                 char title[128];
-                snprintf(title, sizeof(title), "hakuX | 等待加载游戏镜像%s", g_cur_muted ? " [MUTE]" : "");
+                snprintf(title, sizeof(title), "haku-based-mac | 等待加载游戏镜像%s", g_cur_muted ? " [MUTE]" : "");
                 SDL_SetWindowTitle(win, title);
             }
             sync_menu_state(fullscreen, base_parent);
@@ -1211,7 +1276,7 @@ int main(int argc, char **argv)
     }
     SDL_Quit();
 
-    nc_log("hakuX-app",
+    nc_log("haku-based-mac-app",
            "macOS 桌面前端退出: present_loops=%llu vsync_ticks=%llu swaps=%llu rc=%d",
            (unsigned long long)presented_loops,
            (unsigned long long)nc_vsync_count(),
@@ -1224,7 +1289,7 @@ int main(int argc, char **argv)
             snprintf(exe, sizeof(exe), "%s", argv[0]);
         }
         char opt_hdd[PATH_MAX + 8], opt_asp[32], opt_fxaa[16], opt_up[32], opt_mute[16], opt_fs[24];
-        char opt_state[PATH_MAX + 16];
+        char opt_state[PATH_MAX + 16], opt_cheats[PATH_MAX + 16];
         snprintf(opt_hdd, sizeof(opt_hdd), "hdd=%s", hdd);
         snprintf(opt_asp, sizeof(opt_asp), "aspect=%s", aspect_arg(g_cur_aspect));
         snprintf(opt_fxaa, sizeof(opt_fxaa), "fxaa=%d", g_cur_fxaa ? 1 : 0);
@@ -1248,11 +1313,15 @@ int main(int argc, char **argv)
             snprintf(opt_state, sizeof(opt_state), "loadstate=%s", reexec_state);
             new_argv[ac++] = opt_state;
         }
+        if (cli_cheats_dir) {
+            snprintf(opt_cheats, sizeof(opt_cheats), "cheats_dir=%s", cli_cheats_dir);
+            new_argv[ac++] = opt_cheats;
+        }
         new_argv[ac] = NULL;
         execv(exe, new_argv);
         char detail[512];
         snprintf(detail, sizeof(detail), "execv(%s) 失败：%s", exe, strerror(errno));
-        fprintf(stderr, "hakux_mac: %s\n", detail);
+        fprintf(stderr, "haku-based-mac: %s\n", detail);
         nc_mac_show_error("重启模拟器失败", detail);
         _exit(1);
     }

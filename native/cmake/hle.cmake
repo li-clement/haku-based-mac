@@ -1,4 +1,4 @@
-# hakuX native core: the HLE GPU layer (hw/xbox/hle) on its host interface
+# haku-based-mac 原生核心：HLE GPU 图形层 (hw/xbox/hle) 与 MCPX APU 音频设备 (native/dev/apu)。
 # (hw/xbox/hle/host.h, native/hle) and the GLib subset (native/compat/glib);
 # the MCPX APU (native/dev/apu).
 #
@@ -55,7 +55,7 @@ target_include_directories(nc_glib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/compat/gl
 set(NC_VSH "${NC_DEPS}/root/subprojects/nv2a_vsh_cpu/src")
 
 # Every HLE GPU source.
-add_library(hakux_hle STATIC
+add_library(haku_based_mac_hle STATIC
   ${NC_HLE}/hle.c
   ${NC_HLE}/hitch.c
   ${NC_HLE}/core/title.c
@@ -105,22 +105,22 @@ add_library(hakux_hle STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/hle/host_native.c
   ${CMAKE_CURRENT_SOURCE_DIR}/hle/dirty.c
 )
-target_include_directories(hakux_hle PUBLIC "${NC_REPO}" "${NC_DEPS}/root" "${NC_DEPS}/vma/include"
+target_include_directories(haku_based_mac_hle PUBLIC "${NC_REPO}" "${NC_DEPS}/root" "${NC_DEPS}/vma/include"
                            "${NC_DEPS}/glslang")
 # xxhash (single header, FEX's copy): pb/pbdraw.c's span hashes
-target_include_directories(hakux_hle PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
-target_compile_definitions(hakux_hle PUBLIC CONFIG_VULKAN=1 HAKUX_HLE_GPU=1 HAKUX_NATIVE_CORE=1)
-target_compile_options(hakux_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
-target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
+target_include_directories(haku_based_mac_hle PRIVATE "${HAKU_BASED_MAC_FEX_DIR}/External/xxhash")
+target_compile_definitions(haku_based_mac_hle PUBLIC CONFIG_VULKAN=1 HAKU_BASED_MAC_HLE_GPU=1 HAKU_BASED_MAC_NATIVE_CORE=1)
+target_compile_options(haku_based_mac_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
+target_link_libraries(haku_based_mac_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
                       glslang-default-resource-limits)
 if(ANDROID)
-  target_link_libraries(hakux_hle PUBLIC android log)
+  target_link_libraries(haku_based_mac_hle PUBLIC android log)
 endif()
 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
 set(NC_APU "${CMAKE_CURRENT_SOURCE_DIR}/dev/apu")
-add_library(hakux_apu STATIC
+add_library(haku_based_mac_apu STATIC
   ${NC_APU}/apu.c
   ${NC_APU}/out.c
   ${NC_APU}/state.c
@@ -132,12 +132,12 @@ add_library(hakux_apu STATIC
   ${NC_APU}/vp/resample.c
   ${NC_APU}/vp/vp.c
 )
-target_include_directories(hakux_apu PRIVATE "${NC_REPO}")
-target_compile_options(hakux_apu PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare
+target_include_directories(haku_based_mac_apu PRIVATE "${NC_REPO}")
+target_compile_options(haku_based_mac_apu PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare
                        -Wno-unused-variable)
-target_link_libraries(hakux_apu PUBLIC hakux_hle)
+target_link_libraries(haku_based_mac_apu PUBLIC haku_based_mac_hle)
 if(ANDROID)
-  target_link_libraries(hakux_apu PUBLIC aaudio log)
+  target_link_libraries(haku_based_mac_apu PUBLIC aaudio log)
 elseif(APPLE)
-  target_link_libraries(hakux_apu PUBLIC "-framework AudioToolbox")
+  target_link_libraries(haku_based_mac_apu PUBLIC "-framework AudioToolbox")
 endif()

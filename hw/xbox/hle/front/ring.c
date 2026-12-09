@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — SPSC command ring.
+ * haku-based-mac HLE GPU — SPSC command ring.
  */
 #include "hw/xbox/hle/front/ring.h"
 

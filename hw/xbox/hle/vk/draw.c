@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — back-end draws (P3, first slice): bindless descriptors,
+ * haku-based-mac HLE GPU — back-end draws (P3, first slice): bindless descriptors,
  * texture images uploaded from the arena, samplers from texture-stage
  * state, fixed-function pipelines (shader/ff_gen.c), vertex programs
  * (shader/vsh.c; constants in the arena, set 1 dynamic uniform buffer) and
@@ -134,29 +134,30 @@ typedef struct FixedImg {
     uint32_t layout[3];
 } FixedImg;
 
-/* A draw's own set (fixed_bind): its stages' slots and samplers */
+/* 绘制独立描述符集缓存键：以单调递增写入 ID 代替视图句柄地址，防止纹理重建复用同句柄引发缓存错命中 */
 typedef struct FixedKey {
-    FixedImg img[HLE_FF_STAGES];
+    uint64_t id[HLE_FF_STAGES];
     VkSampler smp[HLE_FF_STAGES];
 } FixedKey;
 
-#define FX_POOLS 16                     /* a command buffer's pools of draw sets */
-#define FX_SETS  1024                   /* sets a pool */
+#define FX_POOLS 16                     /* 单个世代中绘制描述符集池上限 */
+#define FX_SETS  1024                   /* 每个池包含的描述符集容量 */
 
 static struct {
     bool ready;
     VkDescriptorSetLayout dsl;          /* caps.bindless off: the draws' own sets' */
     VkDescriptorPool pool;
     VkDescriptorSet set;
-    /* caps.bindless off: the slots (write_slot_layout3), and the draws' sets,
-     * made from pools per command buffer in flight (hle_draw_slot) */
+    /* caps.bindless off: 镜像记录各槽位视图与写入 ID，绘制集按世代跨帧复用并于队列完成后延迟重置 */
     FixedImg *mirror;
+    uint64_t *mirror_id, next_id;       /* 每个槽位最近一次写入的递增 ID (FixedKey) */
     struct {
         VkDescriptorPool pool[FX_POOLS];
         unsigned npool, cur;
         GHashTable *sets;               /* FixedKey -> VkDescriptorSet */
+        unsigned retire;                /* 距安全重置还需经历的命令缓冲录制次数（0 表示可直接使用） */
     } fx[HLE_FRAMES];
-    unsigned fxslot;
+    unsigned fxgen;                     /* 当前用于分配绘制集的世代索引 */
     uint64_t fx_sets;                   /* made */
     VkPipelineLayout layout;
     uint32_t next_slot;
@@ -213,12 +214,12 @@ static struct {
     uint64_t ff3d, ff_lit, ff_fog, ff_texgen, ff_texxform, ff_blend, ff_psprite, prog_fog;
 } g_dr;
 
-/* HAKUX_HLE_PSLOG=1: log combiner programs and sampled pixel-shader draws. */
+/* HAKU_BASED_MAC_HLE_PSLOG=1: log combiner programs and sampled pixel-shader draws. */
 static bool pslog_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = getenv("HAKUX_HLE_PSLOG") != NULL;
+        on = getenv("HAKU_BASED_MAC_HLE_PSLOG") != NULL;
     }
     return on;
 }
@@ -318,6 +319,10 @@ static void write_slot_layout3(uint32_t slot, VkImageView view, VkImageView cube
         for (unsigned i = 0; i < 3 && slot < HLE_MAX_IMAGES; i++) {
             g_dr.mirror[slot].v[i] = ii[i].imageView;
             g_dr.mirror[slot].layout[i] = ii[i].imageLayout;
+        }
+        if (slot < HLE_MAX_IMAGES) {
+            /* 单调递增写入 ID，保证同一槽位视图更新后缓存键必然失效 */
+            g_dr.mirror_id[slot] = ++g_dr.next_id;
         }
         return;
     }
@@ -472,7 +477,7 @@ static bool push_ring_init(void)
         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC,
         .pBufferInfo = &bi };
     T.vkUpdateDescriptorSets(g_hvk.dev, 1, &w, 0, NULL);
-    hle_log("hakuX-hle-back", "push constants %u bytes < %u: the draws' block in a storage "
+    hle_log("haku-based-mac-hle-back", "push constants %u bytes < %u: the draws' block in a storage "
             "buffer (%u KiB a command buffer)", g_hvk.props.limits.maxPushConstantsSize,
             HLE_PUSH_BYTES, PUSH_PART_BYTES >> 10);
     return g_dr.pmap != NULL;
@@ -485,7 +490,7 @@ static void push_block(VkCommandBuffer cb, const HleFfPush *pc)
         static bool s_said;
         if (!s_said) {
             s_said = true;
-            hle_log("hakuX-hle-back", "push blocks: a command buffer's %u KiB are used up: "
+            hle_log("haku-based-mac-hle-back", "push blocks: a command buffer's %u KiB are used up: "
                     "its later draws keep the last block (logged once)", PUSH_PART_BYTES >> 10);
         }
         return;
@@ -499,17 +504,23 @@ static void push_block(VkCommandBuffer cb, const HleFfPush *pc)
 
 static guint fx_hash(gconstpointer k)
 {
-    const uint8_t *b = k;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < sizeof(FixedKey); i++) {
-        h = (h ^ b[i]) * 16777619u;
+    const uint64_t *w = k;
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (size_t i = 0; i < sizeof(FixedKey) / 8; i++) {
+        h = (h ^ w[i]) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 29;
     }
-    return h;
+    return (guint)(h ^ (h >> 32));
 }
 
 static gboolean fx_equal(gconstpointer a, gconstpointer b)
 {
-    return memcmp(a, b, sizeof(FixedKey)) == 0;
+    const uint64_t *x = a, *y = b;
+    uint64_t d = 0;
+    for (size_t i = 0; i < sizeof(FixedKey) / 8; i++) {
+        d |= x[i] ^ y[i];
+    }
+    return d == 0;
 }
 
 /* caps.bindless off: set 0 is a draw's own (fixed_bind): its stages' images
@@ -517,6 +528,7 @@ static gboolean fx_equal(gconstpointer a, gconstpointer b)
  * first sampler and the stages' */
 static bool fixed_init(void)
 {
+    HLE_BUILD_BUG_ON(sizeof(FixedKey) % 8 != 0);
     VkDescriptorSetLayoutBinding b[4] = {
         { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, HLE_FF_STAGES, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
         { 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1 + HLE_FF_STAGES, VK_SHADER_STAGE_FRAGMENT_BIT, NULL },
@@ -530,18 +542,40 @@ static bool fixed_init(void)
         return false;
     }
     g_dr.mirror = g_new0(FixedImg, HLE_MAX_IMAGES);
-    for (unsigned i = 0; i < HLE_FRAMES; i++) {
+    g_dr.mirror_id = g_new0(uint64_t, HLE_MAX_IMAGES);
+    for (unsigned i = 0; i < ARRAY_SIZE(g_dr.fx); i++) {
         g_dr.fx[i].sets = g_hash_table_new_full(fx_hash, fx_equal, g_free, NULL);
     }
-    hle_log("hakuX-hle-back", "no descriptor indexing: each draw's textures in a set of its "
-            "own (%u a pool, up to %u pools a command buffer)", FX_SETS, FX_POOLS);
+    hle_log("haku-based-mac-hle-back", "no descriptor indexing: each draw's textures in a set of its "
+            "own, kept for later draws (%u a pool, up to %u pools a generation)", FX_SETS, FX_POOLS);
     return true;
 }
 
-/* k's set in the current command buffer's pools, made the first time */
-static VkDescriptorSet fixed_set(const FixedKey *k)
+/* 当前世代绘制描述符集池耗尽时切换至空闲世代，并标记旧世代等待在途录制完成后回收 */
+static bool fx_next_gen(void)
 {
-    __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxslot];
+    for (unsigned i = 1; i < ARRAY_SIZE(g_dr.fx); i++) {
+        const unsigned n = (g_dr.fxgen + i) % ARRAY_SIZE(g_dr.fx);
+        if (!g_dr.fx[n].retire) {
+            g_dr.fx[g_dr.fxgen].retire = HLE_FRAMES;
+            g_dr.fxgen = n;
+            return true;
+        }
+    }
+    static bool s_said;
+    if (!s_said) {
+        s_said = true;
+        hle_log("haku-based-mac-hle-back", "draw sets: %u made within %u command buffers: later draws "
+                "keep the last textures till the older ones complete (logged once)",
+                (unsigned)ARRAY_SIZE(g_dr.fx) * FX_POOLS * FX_SETS, HLE_FRAMES);
+    }
+    return false;
+}
+
+/* 查找或按当前世代池新建绘制独立描述符集 */
+static VkDescriptorSet fixed_set(const FixedKey *k, const FixedImg *const *img)
+{
+    __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxgen];
     VkDescriptorSet set = (VkDescriptorSet)g_hash_table_lookup(f->sets, k);
     if (set) {
         return set;
@@ -557,13 +591,11 @@ static VkDescriptorSet fixed_set(const FixedKey *k)
                 .poolSizeCount = 2, .pPoolSizes = ps };
             if (f->npool == FX_POOLS ||
                 T.vkCreateDescriptorPool(g_hvk.dev, &pci, NULL, &f->pool[f->npool]) != VK_SUCCESS) {
-                static bool s_said;
-                if (!s_said) {
-                    s_said = true;
-                    hle_log("hakuX-hle-back", "draw sets: a command buffer's %u are used up: its "
-                            "later draws keep the last textures (logged once)", FX_POOLS * FX_SETS);
+                if (!f->npool || !fx_next_gen()) {
+                    return VK_NULL_HANDLE;
                 }
-                return VK_NULL_HANDLE;
+                f = &g_dr.fx[g_dr.fxgen];
+                continue;
             }
             f->npool++;
         }
@@ -583,8 +615,8 @@ static VkDescriptorSet fixed_set(const FixedKey *k)
     VkDescriptorImageInfo ii[3][HLE_FF_STAGES], si[1 + HLE_FF_STAGES];
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
         for (unsigned v = 0; v < 3; v++) {
-            ii[v][s] = (VkDescriptorImageInfo){ .imageView = k->img[s].v[v],
-                                                .imageLayout = (VkImageLayout)k->img[s].layout[v] };
+            ii[v][s] = (VkDescriptorImageInfo){ .imageView = img[s]->v[v],
+                                                .imageLayout = (VkImageLayout)img[s]->layout[v] };
         }
         si[1 + s] = (VkDescriptorImageInfo){ .sampler = k->smp[s] };
     }
@@ -616,13 +648,16 @@ void hle_draw_slot(unsigned slot)
     if (g_dr.fb_pooled && g_dr.fbpool[g_dr.fbslot]) {
         T.vkResetDescriptorPool(g_hvk.dev, g_dr.fbpool[g_dr.fbslot], 0);
     }
-    if (!g_hvk.caps.bindless && g_dr.mirror) {  /* its previous recording has completed */
-        __typeof__(g_dr.fx[0]) *f = &g_dr.fx[g_dr.fxslot = slot % HLE_FRAMES];
-        g_hash_table_remove_all(f->sets);
-        for (unsigned i = 0; i < f->npool; i++) {
-            T.vkResetDescriptorPool(g_hvk.dev, f->pool[i], 0);
+    /* 已退役世代经历 HLE_FRAMES 次新录制后必定完成 GPU 执行，此时方可安全清空描述符池 */
+    for (unsigned i = 0; !g_hvk.caps.bindless && i < ARRAY_SIZE(g_dr.fx); i++) {
+        __typeof__(g_dr.fx[0]) *f = &g_dr.fx[i];
+        if (f->retire && --f->retire == 0) {
+            g_hash_table_remove_all(f->sets);
+            for (unsigned p = 0; p < f->npool; p++) {
+                T.vkResetDescriptorPool(g_hvk.dev, f->pool[p], 0);
+            }
+            f->cur = 0;
         }
-        f->cur = 0;
     }
 }
 
@@ -715,7 +750,7 @@ int hle_draw_init(void)
     g_hle_glsl_zclamp = !g_hvk.caps.depth_clamp;
     g_hle_glsl_fixed = !g_hvk.caps.bindless;
     if (g_hle_push_ssbo && !push_ring_init()) {
-        hle_log("hakuX-hle-back", "push blocks: no storage buffer ring");
+        hle_log("haku-based-mac-hle-back", "push blocks: no storage buffer ring");
         return -1;
     }
     VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -745,7 +780,7 @@ int hle_draw_init(void)
             }
         }
         if (g_hvk.caps.fbfetch && g_dr.fb_pooled) {
-            hle_log("hakuX-hle-back", "fbfetch: input attachments from pooled sets (%s)",
+            hle_log("haku-based-mac-hle-back", "fbfetch: input attachments from pooled sets (%s)",
                     g_hvk.caps.push_desc ? "the driver's push descriptors are avoided" :
                     "no push descriptors");
         }
@@ -789,7 +824,7 @@ int hle_draw_init(void)
         VkResult r = vkGetPhysicalDeviceImageFormatProperties(
             g_hvk.phys, VK_FORMAT_BC3_UNORM_BLOCK, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0, &fp);
-        hle_log("hakuX-hle-back", "BC3 3D images: %s (max %ux%ux%u)",
+        hle_log("haku-based-mac-hle-back", "BC3 3D images: %s (max %ux%ux%u)",
                 r == VK_SUCCESS ? "supported" : "not supported", fp.maxExtent.width,
                 fp.maxExtent.height, fp.maxExtent.depth);
     }
@@ -971,7 +1006,7 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
         static uint64_t s_logged[4];            /* each format once (codes < 256) */
         if (c->xfmt < 256 && !(s_logged[c->xfmt >> 6] & (1ull << (c->xfmt & 63)))) {
             s_logged[c->xfmt >> 6] |= 1ull << (c->xfmt & 63);
-            hle_log("hakuX-hle-back", "texture %u: format 0x%x has no Vulkan format: not "
+            hle_log("haku-based-mac-hle-back", "texture %u: format 0x%x has no Vulkan format: not "
                     "drawn (%ux%u)", c->id, c->xfmt, c->w, c->h);
         }
         return;
@@ -995,7 +1030,7 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
         if (!t || (!g_nfree_slot && g_dr.next_slot >= HLE_MAX_IMAGES)) {
             static unsigned s_full;
             if (s_full++ < 8) {
-                hle_log("hakuX-hle-back", "texture %u (%ux%u fmt 0x%x): not created, "
+                hle_log("haku-based-mac-hle-back", "texture %u (%ux%u fmt 0x%x): not created, "
                         "%s full (sampled white)", c->id, c->w, c->h, c->xfmt,
                         t ? "bindless slots" : "texture table");
             }
@@ -1008,7 +1043,7 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
         if (!make_image(t, &tf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
             static unsigned s_fail;
             if (s_fail++ < 8) {
-                hle_log("hakuX-hle-back", "texture %u (%ux%u fmt 0x%x): image not created "
+                hle_log("haku-based-mac-hle-back", "texture %u (%ux%u fmt 0x%x): image not created "
                         "(sampled white)", c->id, c->w, c->h, c->xfmt);
             }
             t->id = 0;
@@ -1312,7 +1347,7 @@ static void fb_bind_pooled(VkCommandBuffer cb, HleVkSurf *rt, VkImageView zv,
             static bool s_said;
             if (!s_said) {
                 s_said = true;
-                hle_log("hakuX-hle-back", "fbfetch: a command buffer's %u sets are used up: its "
+                hle_log("haku-based-mac-hle-back", "fbfetch: a command buffer's %u sets are used up: its "
                         "later draws keep the last (logged once)", FB_SETS);
             }
             return;
@@ -1408,7 +1443,7 @@ void hle_draw_tex_prep(const HleCmdDraw *c, uint32_t rt_id, VkCommandBuffer cb)
                 /* its texels are undefined: nothing rendered into it yet */
                 static unsigned s_logged;
                 if (s_logged++ < 16) {
-                    hle_log("hakuX-hle-back", "surface %u (fmt 0x%x %ux%u pa %08x) sampled before "
+                    hle_log("haku-based-mac-hle-back", "surface %u (fmt 0x%x %ux%u pa %08x) sampled before "
                             "anything rendered into it (stage %u, target %u; first 16 logged)",
                             s->id, s->d.xfmt, s->d.w, s->d.h, s->d.pa, st, rt_id);
                 }
@@ -1516,7 +1551,7 @@ static int snap_get(const HleVkSurf *rt)
     if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &s->mem) != VK_SUCCESS ||
         T.vkBindImageMemory(g_hvk.dev, s->img, s->mem, 0) != VK_SUCCESS ||
         T.vkCreateImageView(g_hvk.dev, &vci, NULL, &s->view) != VK_SUCCESS) {
-        hle_log("hakuX-hle-back", "target copy %ux%u fmt %d: no image", rt->w, rt->h,
+        hle_log("haku-based-mac-hle-back", "target copy %ux%u fmt %d: no image", rt->w, rt->h,
                 (int)rt->fmt);
         if (s->mem) {
             T.vkFreeMemory(g_hvk.dev, s->mem, NULL);
@@ -1528,7 +1563,7 @@ static int snap_get(const HleVkSurf *rt)
         return -1;
     }
     write_image(slot, s->view);
-    hle_log("hakuX-hle-back", "target copy %u: %ux%u fmt %d (slot %u)", g_nsnap, rt->w, rt->h,
+    hle_log("haku-based-mac-hle-back", "target copy %u: %ux%u fmt %d (slot %u)", g_nsnap, rt->w, rt->h,
             (int)rt->fmt, slot);
     return (int)g_nsnap++;
 }
@@ -1717,7 +1752,7 @@ static VkShaderModule module(HleShaderStage stage, const char *src, bool cache_o
         return VK_NULL_HANDLE;
     }
     if (!spv) {
-        hle_log("hakuX-hle-pipe", "compile failed:\n%s", src);
+        hle_log("haku-based-mac-hle-pipe", "compile failed:\n%s", src);
         return VK_NULL_HANDLE;
     }
     VkShaderModuleCreateInfo mci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -1738,7 +1773,7 @@ void hle_draw_cmd_vsh(const HleCmdVsh *c)
         }
     }
     if (g_dr.nprog >= HLE_MAX_PROGS || c->nslots > HLE_VSH_MAX_SLOTS) {
-        hle_log("hakuX-hle-pipe", "vertex program %016llx dropped (%u programs, %u slots)",
+        hle_log("haku-based-mac-hle-pipe", "vertex program %016llx dropped (%u programs, %u slots)",
                 (unsigned long long)c->hash, g_dr.nprog, c->nslots);
         return;
     }
@@ -1908,7 +1943,7 @@ static VkPipeline pipeline_new(const PipeKey *k, uint64_t h, const HleVkSurf *ta
         static bool s_full;
         if (!s_full) {
             s_full = true;
-            hle_log("hakuX-hle-pipe", "pipeline table full (%u): new pipelines' draws are "
+            hle_log("haku-based-mac-hle-pipe", "pipeline table full (%u): new pipelines' draws are "
                     "dropped", HLE_MAX_PIPES);
         }
         return VK_NULL_HANDLE;
@@ -2032,32 +2067,32 @@ static HlePbResult pipeline_build(const void *key, const uint32_t *tok, uint32_t
     if (k->vsh ? !tok || !(hle_ffhw_is(tok, nslots) ? hle_ffhw_glsl(tok, nslots, &k->vk, vsrc, SRC_MAX)
                                                     : hle_vsh_glsl(tok, nslots, &k->vk, vsrc, SRC_MAX))
                : !hle_ff_vs_glsl(&k->vs, vsrc, SRC_MAX)) {
-        hle_log("hakuX-hle-pipe", "vertex shader %016llx: %s", (unsigned long long)k->vsh,
+        hle_log("haku-based-mac-hle-pipe", "vertex shader %016llx: %s", (unsigned long long)k->vsh,
                 tok || !k->vsh ? "translation failed" : "program unknown");
         return HLE_PB_FAILED;
     }
     unsigned unsup = 0;
     if (k->psh ? !hle_psh_glsl(&k->pk, fsrc, SRC_MAX, &unsup)
                : !hle_ff_ps_glsl(&k->ps, fsrc, SRC_MAX)) {
-        hle_log("hakuX-hle-pipe", "pixel shader (%s, fvf=0x%x vsh=%016llx): translation failed",
+        hle_log("haku-based-mac-hle-pipe", "pixel shader (%s, fvf=0x%x vsh=%016llx): translation failed",
                 k->psh ? "combiners" : "stages", k->vs.fvf, (unsigned long long)k->vsh);
         return HLE_PB_FAILED;
     }
     if (g_hle_glsl_fixed && !hle_glsl_fixed_slots(fsrc, SRC_MAX)) {
-        hle_log("hakuX-hle-pipe", "pixel shader: too long for the draw set's places");
+        hle_log("haku-based-mac-hle-pipe", "pixel shader: too long for the draw set's places");
         return HLE_PB_FAILED;
     }
     if (unsup && !cache_only) {
-        hle_log("hakuX-hle-pipe", "pixel shader: texture modes %x sampled as PROJECT2D "
+        hle_log("haku-based-mac-hle-pipe", "pixel shader: texture modes %x sampled as PROJECT2D "
                 "(modes 0x%05x)", unsup, k->pk.tex_modes);
     }
-    if (pslog_on() && k->psh && !cache_only) {  /* HAKUX_HLE_PSLOG=1: combiner programs */
+    if (pslog_on() && k->psh && !cache_only) {  /* HAKU_BASED_MAC_HLE_PSLOG=1: combiner programs */
         const HlePshKey *q = &k->pk;
-        hle_log("hakuX-hle-pipe", "psh count=%x tex=%05x in=%x dot=%x cmp=%x final=%08x/%08x "
+        hle_log("haku-based-mac-hle-pipe", "psh count=%x tex=%05x in=%x dot=%x cmp=%x final=%08x/%08x "
                 "fog=%u atest=%u/%u", q->count, q->tex_modes, q->input_tex, q->dot_map,
                 q->compare, q->final_abcd, q->final_efg, q->fog, q->alpha_test, q->alpha_func);
         for (unsigned s = 0; s < (q->count & 0xFF) && s < 8; s++) {
-            hle_log("hakuX-hle-pipe", "  stage %u rgb %08x -> %05x  alpha %08x -> %05x", s,
+            hle_log("haku-based-mac-hle-pipe", "  stage %u rgb %08x -> %05x  alpha %08x -> %05x", s,
                     q->rgb_in[s], q->rgb_out[s], q->alpha_in[s], q->alpha_out[s]);
         }
     }
@@ -2211,7 +2246,7 @@ static HlePbResult pipeline_build(const void *key, const uint32_t *tok, uint32_t
     if (cache_only && (compile || vr == VK_PIPELINE_COMPILE_REQUIRED)) {
         return HLE_PB_COMPILE;          /* not logged: built now or by the workers */
     }
-    hle_log("hakuX-hle-pipe", "pipeline %016llx fvf=0x%x vsh=%016llx in=%x %s=%u %s in %.1f ms "
+    hle_log("haku-based-mac-hle-pipe", "pipeline %016llx fvf=0x%x vsh=%016llx in=%x %s=%u %s in %.1f ms "
             "(spirv %.1f)%s",
             (unsigned long long)key_hash(k, g_key_bytes), k->vs.fvf, (unsigned long long)k->vsh,
             k->vk.in_mask, k->psh ? "combiners" : "stages",
@@ -2221,10 +2256,10 @@ static HlePbResult pipeline_build(const void *key, const uint32_t *tok, uint32_t
     if (!p) {
         if (tok && !vm) {
             /* the program's tokens, for hle_vshgen (a broken translation) */
-            hle_log("hakuX-hle-pipe", "vtok %016llx slots=%u", (unsigned long long)k->vsh,
+            hle_log("haku-based-mac-hle-pipe", "vtok %016llx slots=%u", (unsigned long long)k->vsh,
                     nslots);
             for (uint32_t i = 0; i < nslots; i++) {
-                hle_log("hakuX-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
+                hle_log("haku-based-mac-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
                         tok[4 * i + 1], tok[4 * i + 2], tok[4 * i + 3]);
             }
         }
@@ -2439,7 +2474,7 @@ static uint32_t stage_slot(const HleCmdDraw *c, unsigned st, uint32_t rt_id, uin
         g_rt_seen[id >> 3] |= 1u << (id & 7);
         g_rt_told++;
         HleVkSurf *any = hle_surf_get(id);
-        hle_log("hakuX-hle-drawlog", "rt-tex id=%u surf=%d img=%d layout=%d slot=%u "
+        hle_log("haku-based-mac-hle-drawlog", "rt-tex id=%u surf=%d img=%d layout=%d slot=%u "
                 "fmt=%d %ux%u rt=%u", id, any != NULL,
                 any && any->img, any ? (int)any->layout : -1, slot,
                 any ? (int)any->fmt : -1, any ? any->d.w : 0, any ? any->d.h : 0,
@@ -2707,7 +2742,7 @@ static void ff_vs_key(HleFfVsKey *v, const HleCmdState *s, const HleCmdDraw *c)
 }
 
 /* Material dump: every distinct material (combiner program, stage textures,
- * constants) of one frame, with textures and samplers. HAKUX_HLE_PSFRAME=
+ * constants) of one frame, with textures and samplers. HAKU_BASED_MAC_HLE_PSFRAME=
  * <swap> picks the frame; on demand, a new value of the Android property
  * debug.hakux.psframe dumps the next frame (screenshot first, then set it),
  * debug.hakux.psmaxn=<n> keeps draws of at most n indices/vertices. */
@@ -2723,7 +2758,7 @@ static unsigned g_norec;
 /* debug (debug.hakux.probe=<program hash>[,<hash>...], hex, up to 4, live;
  * 0 = off): an occlusion query around each draw of those programs, so a
  * frame's samples per draw can be compared without changing how it renders
- * (no barrier or pass split). Logged (hakuX-hle-probe) 3 swaps later: per
+ * (no barrier or pass split). Logged (haku-based-mac-hle-probe) 3 swaps later: per
  * draw its samples, a letter for its viewport registers c58/c59 (the
  * frame's distinct pairs: a, b, ...), its program's index in the list, '*'
  * when recorded into a later submission than the frame's first draw, then
@@ -2807,7 +2842,7 @@ static void probe_log(uint64_t swap)
                       'a' + (char)j, vps[j][0], vps[j][1], vps[j][2], vps[j][3], vps[j][4],
                       vps[j][5], vps[j][6], vps[j][7]);
     }
-    hle_log("hakuX-hle-probe", "%s", line);
+    hle_log("haku-based-mac-hle-probe", "%s", line);
     if (g_probe.focus >= 0) {
         /* debug.hakux.probefocus=<n>: draw n of each probed program, its
          * samples and transform rows c0..c3, c58, c59 (raw bits) */
@@ -2825,7 +2860,7 @@ static void probe_log(uint64_t swap)
                 m += snprintf(line + m, sizeof(line) - m, "%s%08x", w % 4 ? "" : " ",
                               f->d[i].xf[w]);
             }
-            hle_log("hakuX-hle-probe", "%s", line);
+            hle_log("haku-based-mac-hle-probe", "%s", line);
         }
     }
     /* the inputs, once in a while (they repeat while the scene does) */
@@ -2837,7 +2872,7 @@ static void probe_log(uint64_t swap)
                           f->d[i].count, f->d[i].vfirst, f->d[i].consts, f->d[i].tex0,
                           f->d[i].bind0);
         }
-        hle_log("hakuX-hle-probe", "%s", line);
+        hle_log("haku-based-mac-hle-probe", "%s", line);
     }
     T.vkResetQueryPool(g_hvk.dev, g_probe.pool, base, PROBE_N);
     f->n = 0;
@@ -2921,7 +2956,7 @@ static int probe_begin(VkCommandBuffer cb, const HleCmdDraw *c, uint32_t vfirst,
 void hle_draw_psframe_poll(uint64_t swap)
 {
     if (g_psf_frame == -2) {
-        const char *e = getenv("HAKUX_HLE_PSFRAME");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PSFRAME");
         g_psf_frame = e ? atoll(e) : -1;
     }
     probe_log(swap);
@@ -2937,7 +2972,7 @@ void hle_draw_psframe_poll(uint64_t swap)
     hle_prop_get("debug.hakux.norec", v);
     if ((unsigned)atoi(v) != g_norec) {
         g_norec = (unsigned)atoi(v);
-        hle_log("hakuX-hle-pipe", "norec=%u (1: no state cache, 2: no firstVertex)", g_norec);
+        hle_log("haku-based-mac-hle-pipe", "norec=%u (1: no state cache, 2: no firstVertex)", g_norec);
     }
     v[0] = 0;
     hle_prop_get("debug.hakux.probe", v);
@@ -2958,7 +2993,7 @@ void hle_draw_psframe_poll(uint64_t swap)
         if (np != g_probe.nvsh || memcmp(pv, g_probe.vsh, sizeof(pv))) {
             memcpy(g_probe.vsh, pv, sizeof(pv));
             g_probe.nvsh = np;
-            hle_log("hakuX-hle-probe", "probe programs: %u (%s)", np, v);
+            hle_log("haku-based-mac-hle-probe", "probe programs: %u (%s)", np, v);
         }
     }
     v[0] = 0;
@@ -2966,7 +3001,7 @@ void hle_draw_psframe_poll(uint64_t swap)
     if (g_eqtol_off != !strcmp(v, "0") || g_zeq_off != !strcmp(v, "1")) {
         g_eqtol_off = !strcmp(v, "0");
         g_zeq_off = !strcmp(v, "1");
-        hle_log("hakuX-hle-pipe", "EQUAL depth tests: %s",
+        hle_log("haku-based-mac-hle-pipe", "EQUAL depth tests: %s",
                 g_eqtol_off ? "exact" : g_zeq_off ? "a step behind, any in front" :
                 "a step behind, a few in front (the depth read)");
     }
@@ -2974,7 +3009,7 @@ void hle_draw_psframe_poll(uint64_t swap)
     hle_prop_get("debug.hakux.snap", v);
     if (g_snap_trunc != !strcmp(v, "trunc")) {
         g_snap_trunc = !strcmp(v, "trunc");
-        hle_log("hakuX-hle-pipe", "vertex positions: %s",
+        hle_log("haku-based-mac-hle-pipe", "vertex positions: %s",
                 g_snap_trunc ? "each truncated to 1/16 pixel" : "all moved by the rounding bias (1/32 pixel)");
     }
     v[0] = 0;
@@ -2984,7 +3019,7 @@ void hle_draw_psframe_poll(uint64_t swap)
     hle_prop_get("debug.hakux.probez", v);
     if ((uint32_t)atoi(v) != g_probe.zop) {
         g_probe.zop = (uint32_t)atoi(v);
-        hle_log("hakuX-hle-probe", "probed draws' depth test: %s",
+        hle_log("haku-based-mac-hle-probe", "probed draws' depth test: %s",
                 g_probe.zop ? "overridden" : "theirs");
     }
     static HleProp psf_prop;
@@ -2994,7 +3029,7 @@ void hle_draw_psframe_poll(uint64_t swap)
         g_psf_maxn = (uint32_t)atoi(n);
         g_psf_frame = swap + 1;
         g_psf_nseen = 0;
-        hle_log("hakuX-hle-pipe", "psframe armed for swap %llu (maxn %u)",
+        hle_log("haku-based-mac-hle-pipe", "psframe armed for swap %llu (maxn %u)",
                 (unsigned long long)g_psf_frame, g_psf_maxn);
     }
 #endif
@@ -3033,7 +3068,7 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
     seen[nseen++] = h;
     g_psf_nseen = nseen;
     HleVkSurf *rts = hle_surf_get(rt_id);
-    hle_log("hakuX-hle-pipe", "psf #%u n=%u rt=%u/%d tex=%u,%u,%u,%u modes=%05x count=%x "
+    hle_log("haku-based-mac-hle-pipe", "psf #%u n=%u rt=%u/%d tex=%u,%u,%u,%u modes=%05x count=%x "
             "final=%08x/%08x shadow=%x/%x dot=%x in=%x cmp=%x blend=%u %x/%x bc=%08x op=%x atest=%u/%x/%x "
             "z=%u/%u/%x cw=%x vsh=%016llx",
             nseen, c->count, rt_id, rts ? (int)rts->fmt : -1, c->tex[0], c->tex[1], c->tex[2],
@@ -3049,7 +3084,7 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
             float f[6];
             memcpy(f, &s->tss[st][TSS_BUMPENVMAT00], 16);
             memcpy(f + 4, &s->tss[st][TSS_BUMPENVLSCALE], 8);
-            hle_log("hakuX-hle-pipe", "  bump st%u: %g %g %g %g l %g %g", st, f[0], f[1],
+            hle_log("haku-based-mac-hle-pipe", "  bump st%u: %g %g %g %g l %g %g", st, f[0], f[1],
                     f[2], f[3], f[4], f[5]);
         }
     }
@@ -3058,11 +3093,11 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
         memcpy(&fs, &s->rs[RS_FOGSTART], 4);
         memcpy(&fe, &s->rs[RS_FOGEND], 4);
         memcpy(&fd, &s->rs[RS_FOGDENSITY], 4);
-        hle_log("hakuX-hle-pipe", "  fog: table mode %u start %g end %g density %g colour %08x "
+        hle_log("haku-based-mac-hle-pipe", "  fog: table mode %u start %g end %g density %g colour %08x "
                 "(key %u)", s->rs[RS_FOGTABLEMODE], fs, fe, fd, s->rs[RS_FOGCOLOR], pk->fog);
     }
     if (c->vsh) {                               /* the program's input layout */
-        hle_log("hakuX-hle-pipe", "  a: %x %x %x %x %x %x stride=%u", c->attr[0], c->attr[1],
+        hle_log("haku-based-mac-hle-pipe", "  a: %x %x %x %x %x %x stride=%u", c->attr[0], c->attr[1],
                 c->attr[2], c->attr[3], c->attr[4], c->attr[5], c->bind_stride[0]);
         /* each binding's first two vertices (bytes) */
         for (unsigned b = 0; b < c->nbind && b < 6; b++) {
@@ -3080,17 +3115,17 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
                 }
                 m += snprintf(hex + m, sizeof(hex) - m, v ? "" : " | ");
             }
-            hle_log("hakuX-hle-pipe", "  bind%u %s %08x stride %u: %s", b,
+            hle_log("haku-based-mac-hle-pipe", "  bind%u %s %08x stride %u: %s", b,
                     ((c->guest_vb >> b) & 1) ? "pa" : "arena", c->bind_off[b], st, hex);
         }
     }
     for (unsigned i = 0; ((pk->shadow & 15) || c->count <= 6) && i < (pk->count & 0xFF) &&
                          i < 8; i++) {
-        hle_log("hakuX-hle-pipe", "  comb%u rgb in=%08x out=%08x a in=%08x out=%08x fog=%u", i,
+        hle_log("haku-based-mac-hle-pipe", "  comb%u rgb in=%08x out=%08x a in=%08x out=%08x fog=%u", i,
                 pk->rgb_in[i], pk->rgb_out[i], pk->alpha_in[i], pk->alpha_out[i], pk->fog);
     }
     if (c->count <= 6 && c->nbind) {           /* small draws: layout and raw vertices */
-        hle_log("hakuX-hle-pipe", "  attr: %x %x %x %x %x %x | bind0 off=%u stride=%u",
+        hle_log("haku-based-mac-hle-pipe", "  attr: %x %x %x %x %x %x | bind0 off=%u stride=%u",
                 c->attr[0], c->attr[1], c->attr[2], c->attr[3], c->attr[4], c->attr[5],
                 c->bind_off[0], c->bind_stride[0]);
         const uint8_t *vb = (c->guest_vb & 1) ? hle_pa_ptr(c->bind_off[0], 4 * 256)
@@ -3101,7 +3136,7 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
             for (unsigned b = 0; b < MIN(c->bind_stride[0], 176u) && m < (int)sizeof(hex) - 3; b++) {
                 m += snprintf(hex + m, sizeof(hex) - m, "%02x", vb[v * c->bind_stride[0] + b]);
             }
-            hle_log("hakuX-hle-pipe", "  v%u: %s", v, hex);
+            hle_log("haku-based-mac-hle-pipe", "  v%u: %s", v, hex);
         }
     }
     static uint64_t vdumped[32];
@@ -3118,18 +3153,18 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
                 break;
             }
         }
-        hle_log("hakuX-hle-pipe", "  vsh %016llx slots=%u attr: %x %x %x %x %x %x %x %x %x %x "
+        hle_log("haku-based-mac-hle-pipe", "  vsh %016llx slots=%u attr: %x %x %x %x %x %x %x %x %x %x "
                 "%x %x %x %x %x %x", (unsigned long long)c->vsh, ns, c->attr[0], c->attr[1],
                 c->attr[2], c->attr[3], c->attr[4], c->attr[5], c->attr[6], c->attr[7],
                 c->attr[8], c->attr[9], c->attr[10], c->attr[11], c->attr[12], c->attr[13],
                 c->attr[14], c->attr[15]);
         for (uint32_t i = 0; i < ns; i++) {
-            hle_log("hakuX-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
+            hle_log("haku-based-mac-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
                     tok[4 * i + 1], tok[4 * i + 2], tok[4 * i + 3]);
         }
         const float (*cf)[4] = (const float (*)[4])(g_harena.map + c->consts_off);
         for (unsigned i = 0; i < 192; i += 4) {
-            hle_log("hakuX-hle-pipe", "  c%u: %g %g %g %g | %g %g %g %g | %g %g %g %g | "
+            hle_log("haku-based-mac-hle-pipe", "  c%u: %g %g %g %g | %g %g %g %g | %g %g %g %g | "
                     "%g %g %g %g", i, cf[i][0], cf[i][1], cf[i][2], cf[i][3], cf[i + 1][0],
                     cf[i + 1][1], cf[i + 1][2], cf[i + 1][3], cf[i + 2][0], cf[i + 2][1],
                     cf[i + 2][2], cf[i + 2][3], cf[i + 3][0], cf[i + 3][1], cf[i + 3][2],
@@ -3137,7 +3172,7 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
         }
     }
     for (unsigned i = 0; i < (pk->count & 0xFF) && i < 8; i++) {
-        hle_log("hakuX-hle-pipe", "  st%u rgb %08x>%05x a %08x>%05x c0=%08x c1=%08x", i,
+        hle_log("haku-based-mac-hle-pipe", "  st%u rgb %08x>%05x a %08x>%05x c0=%08x c1=%08x", i,
                 pk->rgb_in[i], pk->rgb_out[i], pk->alpha_in[i], pk->alpha_out[i], psc[i],
                 psc[8 + i]);
     }
@@ -3148,7 +3183,7 @@ static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshK
         if (!tx && !sf) {
             continue;
         }
-        hle_log("hakuX-hle-pipe", "  t%u %s xfmt=0x%x %ux%ux%u%s lv=%u f=%u%s addr=%u,%u,%u "
+        hle_log("haku-based-mac-hle-pipe", "  t%u %s xfmt=0x%x %ux%ux%u%s lv=%u f=%u%s addr=%u,%u,%u "
                 "filt=%u,%u,%u maxmip=%u bias=%08x tci=%x ttf=%x", st, tx ? "tex" : "surf",
                 tx ? tx->xfmt : sf->d.xfmt, tx ? tx->w : sf->d.w, tx ? tx->h : sf->d.h,
                 tx ? tx->d : 1, tx && tx->vol ? " vol" : "",
@@ -3170,7 +3205,7 @@ static void drop(int why, const HleCmdDraw *c, uint32_t rt_id, uint32_t ds_id)
                                          "vertex layout", "no pipeline",
                                          "pipeline being built" };
     if (g_dr.drops[why]++ == 0) {
-        hle_log("hakuX-hle-back", "draw dropped (%s): n=%u prim=%u fvf=0x%x vsh=%016llx "
+        hle_log("haku-based-mac-hle-back", "draw dropped (%s): n=%u prim=%u fvf=0x%x vsh=%016llx "
                 "nbind=%u tex=%u,%u,%u,%u rt=%u ds=%u", k_why[why], c->count, c->prim, c->fvf,
                 (unsigned long long)c->vsh, c->nbind, c->tex[0], c->tex[1], c->tex[2],
                 c->tex[3], rt_id, ds_id);
@@ -3245,13 +3280,15 @@ static void fixed_bind(VkCommandBuffer cb, HleFfPush *pc)
 {
     FixedKey k;
     memset(&k, 0, sizeof(k));
+    const FixedImg *img[HLE_FF_STAGES];
     for (unsigned s = 0; s < HLE_FF_STAGES; s++) {
-        uint32_t slot = pc->tex[s] & 0xFFFFu, smp = pc->tex[s] >> 16;
-        k.img[s] = g_dr.mirror[MIN(slot, HLE_MAX_IMAGES - 1u)];
+        uint32_t slot = MIN(pc->tex[s] & 0xFFFFu, HLE_MAX_IMAGES - 1u), smp = pc->tex[s] >> 16;
+        img[s] = &g_dr.mirror[slot];
+        k.id[s] = g_dr.mirror_id[slot];
         k.smp[s] = g_dr.smp[smp < g_dr.nsmp ? smp : 0].s;
         pc->tex[s] = s | (1u + s) << 16;
     }
-    VkDescriptorSet set = fixed_set(&k);
+    VkDescriptorSet set = fixed_set(&k, img);
     if (set && (!g_rec.valid || g_rec.set0 != set)) {
         g_rec.set0 = set;
         T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dr.layout, 0, 1, &set,
@@ -3345,7 +3382,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         drop(DROP_TARGET, c, rt_id, ds_id);
         return;
     }
-    {   /* debug: HAKUX_HLE_SKIPVSH=<hash>[/<count>[/<alphatest>]][,...], those
+    {   /* debug: HAKU_BASED_MAC_HLE_SKIPVSH=<hash>[/<count>[/<alphatest>]][,...], those
          * programs' draws (with that index count, alpha test on/off) are dropped;
          * the property debug.hakux.skipvsh (same syntax, "0" = none) replaces
          * it live */
@@ -3357,7 +3394,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         const char *e = NULL;
         char v[PROP_VALUE_MAX];
         if (nskip < 0) {
-            e = getenv("HAKUX_HLE_SKIPVSH");
+            e = getenv("HAKU_BASED_MAC_HLE_SKIPVSH");
         }
         if (polled != g_prop_gen) {
             polled = g_prop_gen;
@@ -3365,7 +3402,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             if (hle_prop_get("debug.hakux.skipvsh", v) > 0 && strcmp(v, last)) {
                 snprintf(last, sizeof(last), "%s", v);
                 e = v;
-                hle_log("hakuX-hle-pipe", "skipvsh: %s", v);
+                hle_log("haku-based-mac-hle-pipe", "skipvsh: %s", v);
             }
         }
         if (e || nskip < 0) {
@@ -3410,9 +3447,9 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         const uint32_t *tok = want && c->vsh == want ? prog_find(c->vsh, &ns) : NULL;
         if (tok) {
             want = 0;
-            hle_log("hakuX-hle-pipe", "vtok %016llx slots=%u", (unsigned long long)c->vsh, ns);
+            hle_log("haku-based-mac-hle-pipe", "vtok %016llx slots=%u", (unsigned long long)c->vsh, ns);
             for (uint32_t i = 0; i < ns; i++) {
-                hle_log("hakuX-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
+                hle_log("haku-based-mac-hle-pipe", "  vtok %u: %08x %08x %08x %08x", i, tok[4 * i],
                         tok[4 * i + 1], tok[4 * i + 2], tok[4 * i + 3]);
             }
         }
@@ -3542,9 +3579,9 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         }
         if (k.pk.shadow) {
             uint32_t f = s->rs[RS_SHADOWFUNC];
-            static int lit = -1;                /* debug: HAKUX_HLE_SHADOWLIT, always lit */
+            static int lit = -1;                /* debug: HAKU_BASED_MAC_HLE_SHADOWLIT, always lit */
             if (lit < 0) {
-                lit = getenv("HAKUX_HLE_SHADOWLIT") != NULL;
+                lit = getenv("HAKU_BASED_MAC_HLE_SHADOWLIT") != NULL;
             }
             /* D3DCMP_* (0x200 + n), or SET_SHADOW_COMPARE_FUNC's word as
              * pushed: the NV2A keeps its low 3 bits */
@@ -3552,14 +3589,14 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             static unsigned s_logged;
             if (s_logged < 4) {
                 s_logged++;
-                hle_log("hakuX-hle-pipe", "shadow draw: stages=%x fmt=%x func=%x modes=%05x "
+                hle_log("haku-based-mac-hle-pipe", "shadow draw: stages=%x fmt=%x func=%x modes=%05x "
                         "tex=%u,%u,%u,%u", k.pk.shadow & 15, k.pk.shadow_fmt, f,
                         k.pk.tex_modes, c->tex[0], c->tex[1], c->tex[2], c->tex[3]);
             }
         }
         static int psdbg = -1;
         if (psdbg < 0) {
-            const char *e = getenv("HAKUX_HLE_PSDBG");     /* debug: HlePshKey.debug */
+            const char *e = getenv("HAKU_BASED_MAC_HLE_PSDBG");     /* debug: HlePshKey.debug */
             psdbg = e ? atoi(e) : 0;
         }
 #ifdef __ANDROID__
@@ -3580,7 +3617,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         k.pk.debug = psdbg;
         static int pbtint = -1;         /* debug: push-buffer runs' draws in magenta */
         if (pbtint < 0) {
-            pbtint = getenv("HAKUX_HLE_PBTINT") != NULL;
+            pbtint = getenv("HAKU_BASED_MAC_HLE_PBTINT") != NULL;
         }
         if (pbtint && c->dbg) {
             k.pk.debug = 18;
@@ -3609,12 +3646,12 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         if (pslog_on() && (cube_draw || (s_logged < 40 && g_dr.draws % 97 == 0))) {
             if (cube_draw) {
                 const HlePshKey *q = &k.pk;
-                hle_log("hakuX-hle-pipe", "cube draw: count=%x final=%08x/%08x c0=%08x %08x "
+                hle_log("haku-based-mac-hle-pipe", "cube draw: count=%x final=%08x/%08x c0=%08x %08x "
                         "%08x %08x c1=%08x %08x %08x %08x", q->count, q->final_abcd,
                         q->final_efg, pc.psc[0], pc.psc[1], pc.psc[2], pc.psc[3], pc.psc[8],
                         pc.psc[9], pc.psc[10], pc.psc[11]);
                 for (unsigned i = 0; i < (q->count & 0xFF) && i < 8; i++) {
-                    hle_log("hakuX-hle-pipe", "  stage %u rgb %08x -> %05x  alpha %08x -> %05x",
+                    hle_log("haku-based-mac-hle-pipe", "  stage %u rgb %08x -> %05x  alpha %08x -> %05x",
                             i, q->rgb_in[i], q->rgb_out[i], q->alpha_in[i], q->alpha_out[i]);
                 }
                 /* the vertex program (once per program), for host-side study */
@@ -3632,19 +3669,19 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                             break;
                         }
                     }
-                    hle_log("hakuX-hle-pipe", "  vsh %016llx slots=%u in=%x attrs=%x %x %x %x %x",
+                    hle_log("haku-based-mac-hle-pipe", "  vsh %016llx slots=%u in=%x attrs=%x %x %x %x %x",
                             (unsigned long long)c->vsh, ns, in, c->attr[0], c->attr[2],
                             c->attr[3], c->attr[4], c->attr[9]);
                     const float (*cf)[4] = (const float (*)[4])(g_harena.map + c->consts_off);
                     static const unsigned k_c[] = { 58, 59, 97, 126, 128, 147, 148, 149, 150,
                                                     152, 163 };
                     for (unsigned i = 0; i < ARRAY_SIZE(k_c); i++) {
-                        hle_log("hakuX-hle-pipe", "  c[%u] = %g %g %g %g", k_c[i],
+                        hle_log("haku-based-mac-hle-pipe", "  c[%u] = %g %g %g %g", k_c[i],
                                 cf[k_c[i]][0], cf[k_c[i]][1], cf[k_c[i]][2], cf[k_c[i]][3]);
                     }
                     for (uint32_t i = 0; i < ns; i += 2) {
                         const uint32_t *t = tok + 4 * i;
-                        hle_log("hakuX-hle-pipe", "  vtok %u: %08x %08x %08x %08x %08x %08x %08x "
+                        hle_log("haku-based-mac-hle-pipe", "  vtok %u: %08x %08x %08x %08x %08x %08x %08x "
                                 "%08x", i, t[0], t[1], t[2], t[3], i + 1 < ns ? t[4] : 0,
                                 i + 1 < ns ? t[5] : 0, i + 1 < ns ? t[6] : 0,
                                 i + 1 < ns ? t[7] : 0);
@@ -3652,7 +3689,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                 }
             }
             s_logged++;
-            hle_log("hakuX-hle-pipe", "psdraw tex=%05x c0=%08x %08x %08x c1=%08x %08x %08x "
+            hle_log("haku-based-mac-hle-pipe", "psdraw tex=%05x c0=%08x %08x %08x c1=%08x %08x %08x "
                     "fc=%08x %08x fog=%08x %.3g %.3g %.3g en=%u mode=%u tex=%u,%u,%u,%u",
                     k.pk.tex_modes, pc.psc[0], pc.psc[1], pc.psc[2], pc.psc[8], pc.psc[9],
                     pc.psc[10], pc.psc[16], pc.psc[17], pc.fog_color, pc.fog[0], pc.fog[1],
@@ -3661,7 +3698,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             for (unsigned st = 0; st < 4; st++) {
                 HleVkTex *tx = tex_find(c->tex[st]);
                 if (tx) {
-                    hle_log("hakuX-hle-pipe", "  t%u id=%u xfmt=0x%x %ux%u levels=%u faces=%u "
+                    hle_log("haku-based-mac-hle-pipe", "  t%u id=%u xfmt=0x%x %ux%u levels=%u faces=%u "
                             "vkfmt=%d", st, tx->id, tx->xfmt, tx->w, tx->h, tx->levels,
                             tx->faces, (int)tx->fmt);
                 }
@@ -3738,7 +3775,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         } else {
             static unsigned s_logged;
             if (s_logged++ < 4) {
-                hle_log("hakuX-hle-back", "signed blend equation %x with factors %x / %x: "
+                hle_log("haku-based-mac-hle-back", "signed blend equation %x with factors %x / %x: "
                         "drawn unsigned", k.op, k.src, k.dst);
             }
             k.op = k.op == 0xF005 ? 0x800B : 0x8006;
@@ -3753,12 +3790,12 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     k.cfmt = rt ? rt->fmt : 0;
     k.dfmt = ds ? ds->fmt : 0;
     k.topo_class = c->prim == 0 ? 0 : c->prim <= 2 ? 1 : 2;
-    /* HAKUX_HLE_DBGFLAGS (debug): 1 stencil test off, 2 depth test off on
+    /* HAKU_BASED_MAC_HLE_DBGFLAGS (debug): 1 stencil test off, 2 depth test off on
      * stencil-tested draws, 4 polygon offset off, 8 W-buffering off, 16 fog
      * off, 32 culling off */
     static int dbgf = -1;
     if (dbgf < 0) {
-        const char *e = getenv("HAKUX_HLE_DBGFLAGS");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_DBGFLAGS");
         dbgf = e ? (int)strtol(e, NULL, 0) : 0;
     }
     if (dbgf & 16) {
@@ -3792,6 +3829,13 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     } else {
         k.ps.wbuf = wbuf;
     }
+    /* 设备不支持原生 D24S8（使用 D32_SFLOAT_S8 模拟）时，将 Z 缓冲模式下的 24 位深度
+     * 在片元阶段按 2^24-1 步进截断；纯 2D ALWAYS 且不写深度时无需改写 gl_FragDepth */
+    if (!g_hvk.caps.d24s8 && s->psh && ds && !wbuf && s->rs[RS_ZENABLE] == 1 &&
+        !(s->rs[RS_ZFUNC] == 0x207 && !s->rs[RS_ZWRITEENABLE]) &&
+        (ds->d.xfmt == HLE_XFMT_D24S8 || ds->d.xfmt == HLE_XFMT_LIN_D24S8)) {
+        k.pk.vol |= HLE_PSH_ZCUT;
+    }
     /* Polygon offset (decals over coplanar surfaces): NV2A adds the offset in
      * depth-buffer units and the slope factor times the polygon's depth slope,
      * which are Vulkan's constant (one depth step) and slope factors; under
@@ -3812,8 +3856,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
      * One step toward the eye absorbs it. */
     if (zt && tri && !(dbgf & 4) && !s->rs[RS_ZWRITEENABLE] &&
         (s->rs[RS_ZFUNC] == 0x203 || s->rs[RS_ZFUNC] == 0x206)) {
+        const bool d16 = ds->d.xfmt == HLE_XFMT_D16 || ds->d.xfmt == HLE_XFMT_LIN_D16;
+        /* 24 位或浮点深度在远平面附近重绘差值较大，需 16 步容差吸收；16 位深度步长大则保持 1 步 */
+        const float steps = d16 ? 1.0f : 16.0f;
         zslope = bias ? zslope : 0.0f;
-        zofs = (bias ? zofs : 0.0f) + (s->rs[RS_ZFUNC] == 0x203 ? -1.0f : 1.0f);
+        zofs = (bias ? zofs : 0.0f) + (s->rs[RS_ZFUNC] == 0x203 ? -steps : steps);
         bias = true;
     }
     /* EQUAL passes that do not write need that depth bit for bit (Halo's
@@ -3845,7 +3892,8 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         zofs *= f;
         zslope *= f;
     }
-    if (wbuf) {
+    /* W-buffering 与启用 HLE_PSH_ZCUT 时均在片元阶段按步进叠加深度偏移并关闭硬件偏置 */
+    if (wbuf || (s->psh && (k.pk.vol & HLE_PSH_ZCUT))) {
         memcpy(&pc.psc[18], bias ? &zofs : &(float){ 0.0f }, 4);
         memcpy(&pc.psc[19], bias ? &zslope : &(float){ 0.0f }, 4);
         bias = false;
@@ -3918,14 +3966,12 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         }
         g_rec.bc_lost |= !k.cfmt && hle_quirk(HLE_QUIRK_BLEND_CONST_RESET);
     }
-    if (!g_rec.valid) {                 /* the bindless set never changes */
-        if (g_hvk.caps.bindless) {
-            T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dr.layout, 0, 1,
-                                      &g_dr.set, 0, NULL);
-        }
-        if (g_hvk.caps.eds2) {
-            T.vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);  /* on only inside strip batches */
-        }
+    if (!g_rec.valid && g_hvk.caps.bindless) {
+        T.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dr.layout, 0, 1,
+                                  &g_dr.set, 0, NULL);
+    }
+    if (!g_rec.valid && g_hvk.caps.eds2 && !hle_quirk(HLE_QUIRK_NO_BATCH)) {
+        T.vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);  /* on only inside strip batches */
     }
     if (prog || ff_ubo) {
         VkDescriptorSet s1 = prog ? g_dr.cset : g_dr.fset;
@@ -4098,14 +4144,14 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                           f->colorop, f->colorarg1, f->colorarg2, f->alphaop, f->alphaarg1,
                           f->alphaarg2, f->resultarg, f->texture, f->unset, f->alpha_kill);
         }
-        hle_log("hakuX-hle-pipe", "prog ff draw n=%u vsh=%016llx tex=%u,%u,%u,%u unset=%x "
+        hle_log("haku-based-mac-hle-pipe", "prog ff draw n=%u vsh=%016llx tex=%u,%u,%u,%u unset=%x "
                 "stages=%u psprite=%u%s", c->count, (unsigned long long)c->vsh, c->tex[0],
                 c->tex[1], c->tex[2], c->tex[3], c->tex_unset, k.ps.nstages,
                 s->rs[RS_POINTSPRITEENABLE], sb);
     }
     if (!prog && g_psf_frame >= 0 && hle_back_swap_count() == (uint64_t)g_psf_frame) {
         /* debug (debug.hakux.psframe): a fixed-function draw's raster state */
-        hle_log("hakuX-hle-pipe", "ff draw n=%u prim=%u fvf=%x rt=%u %ux%u ds=%u sc=%d,%d %ux%u "
+        hle_log("haku-based-mac-hle-pipe", "ff draw n=%u prim=%u fvf=%x rt=%u %ux%u ds=%u sc=%d,%d %ux%u "
                 "vp=%g,%g scr=%g,%g,%g,%g cull=%x ff=%x zt=%d zw=%u zf=%x stn=%d "
                 "wmask=%x blend=%u atest=%u st0 tex=%u op=%u akill=%u",
                 c->count, c->prim, c->fvf, rt_id, tw, th, ds_id, sc.offset.x, sc.offset.y,
@@ -4310,7 +4356,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         const uint32_t *r = s->rs;
         float ps[8];
         memcpy(ps, &r[116], sizeof(ps));
-        hle_log("hakuX-hle-pipe", "points: n=%u fvf=0x%x prog=%d psh=%u sprite=%u size=%g "
+        hle_log("haku-based-mac-hle-pipe", "points: n=%u fvf=0x%x prog=%d psh=%u sprite=%u size=%g "
                 "min=%g scale=%u a=%g b=%g c=%g max=%g tex=%u,%u,%u,%u "
                 "op=%u,%u,%u,%u aop=%u,%u,%u,%u tci=%x,%x,%x,%x blend=%u %x/%x z=%u/%u",
                 c->count, c->fvf, prog, s->psh, r[RS_POINTSPRITEENABLE], ps[0], ps[1],
@@ -4361,8 +4407,8 @@ void hle_draw_ff_diag(void)
     }
     prev_draws = g_dr.draws;
     prev_verts = g_dr.verts;
-    hle_log("hakuX-hle-emit", "%s", line);
-    hle_log("hakuX-hle-back", "ff3d=%llu lit=%llu fog=%llu texgen=%llu texxform=%llu "
+    hle_log("haku-based-mac-hle-emit", "%s", line);
+    hle_log("haku-based-mac-hle-back", "ff3d=%llu lit=%llu fog=%llu texgen=%llu texxform=%llu "
             "blend=%llu psprite=%llu prog=%llu prog_fog=%llu dropped: state=%llu target=%llu "
             "skip=%llu layout=%llu pipeline=%llu",
             (unsigned long long)g_dr.ff3d, (unsigned long long)g_dr.ff_lit,
@@ -4380,7 +4426,7 @@ void hle_draw_ff_diag(void)
                           g_dr.prebuilt_used, g_dr.drops[DROP_PENDING] };
         uint32_t inflight = hle_pipe_inflight();
         if (memcmp(v, p, sizeof(v)) || inflight) {
-            hle_log("hakuX-hle-pipe", "per s: cache=%llu queued=%llu built=%llu inplace=%llu "
+            hle_log("haku-based-mac-hle-pipe", "per s: cache=%llu queued=%llu built=%llu inplace=%llu "
                     "inflight=%u prebuilt_used=%llu skipped_draws=%llu | pipelines %u (prebuilt %llu)",
                     (unsigned long long)(v[0] - p[0]), (unsigned long long)(v[1] - p[1]),
                     (unsigned long long)(v[2] - p[2]), (unsigned long long)(v[3] - p[3]),

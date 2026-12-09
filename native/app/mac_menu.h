@@ -1,5 +1,5 @@
 /*
- * hakuX macOS 桌面前端原生菜单栏接口（Cocoa NSMenu / NSOpenPanel / NSAlert）
+ * haku-based-mac macOS 桌面前端原生菜单栏接口（Cocoa NSMenu / NSOpenPanel / NSAlert）
  */
 #ifndef NATIVE_APP_MAC_MENU_H
 #define NATIVE_APP_MAC_MENU_H
@@ -43,6 +43,8 @@ typedef struct NcMacMenuState {
     int upscale;
     bool fullscreen;
     bool has_quicksave;
+    int cheats_enabled;     /* 当前游戏已启用的金手指数 */
+    int cheats_available;   /* 当前游戏可用（可见）的金手指数 */
     const char *data_dir;
 } NcMacMenuState;
 

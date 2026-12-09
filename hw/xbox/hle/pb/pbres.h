@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — push-buffer mode's resources (pbres.c): texels into the
+ * haku-based-mac HLE GPU — push-buffer mode's resources (pbres.c): texels into the
  * upload arena for the back end, render targets' rows the CPU wrote,
  * readbacks landing in guest memory, and the primitive conversions.
  */
@@ -26,6 +26,8 @@ uint32_t hle_draw_overlay_upload(const uint32_t h5[5], uint32_t *w, uint32_t *h)
  * topology they are drawn with, the index count after conversion, and the
  * converted indices (in NULL: 0..n-1; rebased by -base). */
 uint32_t hle_draw_prim_topology(uint32_t pt);
+/* 返回该 NV2A 图元类型是否需在前端重排/展开为索引列表（不可走顺序无索引绘制） */
+bool hle_draw_prim_converted(uint32_t pt);
 uint32_t hle_draw_prim_count(uint32_t pt, uint32_t n);
 void hle_draw_prim_indices(uint32_t pt, const uint16_t *in, uint32_t n, uint32_t base,
                            uint16_t *out);

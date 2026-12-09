@@ -7,7 +7,7 @@ Xbox Live through Insignia, and game fixes.
 ### Xbox Live
 - **Insignia** — Settings → Network → Connection → Xbox Live: Insignia connects the console to Insignia, the revival of the original Xbox Live: Live games sign in, find matches and play online. If your Internet provider blocks Insignia's DNS server, point it at a computer running insigniaDNS instead
 - **Xbox Live setup** — Settings → Network → Xbox Live setup walks you through it, one step at a time: the connection, the Xbox dashboard, registering the console with Insignia's Setup Assistant (downloaded for you), then making or recovering your account in the dashboard
-- **Dashboard** — the library's Dashboard button (top left) starts the Xbox dashboard from the console's hard disk, where Xbox Live accounts are made and recovered. The first time, it installs the dashboard from a zip of its files (dashboard 5960) that you provide: hakuX doesn't include one
+- **Dashboard** — the library's Dashboard button (top left) starts the Xbox dashboard from the console's hard disk, where Xbox Live accounts are made and recovered. The first time, it installs the dashboard from a zip of its files (dashboard 5960) that you provide: haku-based-mac doesn't include one
 - **Title updates** — a game's Xbox Live update, once downloaded, starts with the game. Forza Motorsport's 60 and 120 fps mods cover its update too
 
 ### Games
@@ -19,7 +19,7 @@ Xbox Live through Insignia, and game fixes.
 - **Amped 2** — no longer crashes as its first level loads
 - **Mortal Kombat: Shaolin Monks** — the models no longer explode on Mali-G57 GPUs
 - **Burnout 2: Point of Impact** — no longer crashes as it starts
-- **Def Jam: Fight for NY** — no longer freezes on one frame at the intro cutscene: while hakuX holds a game up (such as while its shaders compile), the game's clock now waits too
+- **Def Jam: Fight for NY** — no longer freezes on one frame at the intro cutscene: while haku-based-mac holds a game up (such as while its shaders compile), the game's clock now waits too
 - **Double-S.T.E.A.L: The Second Clash** — no longer stops as its first scene begins, and the screen is no longer black, also after loading a savestate
 - **Soldier of Fortune II: Double Helix** — no longer crashes when you skip an intro movie
 - **Touge R** — races are no longer black under the HUD
@@ -35,7 +35,7 @@ Xbox Live through Insignia, and game fixes.
 System link, stability and compatibility improvements.
 
 ### Network
-- **System link over your network** — Settings → Network → System link → LAN: hakuX devices on the same Wi-Fi network find each other as Xbox consoles on a LAN do. Devices the network's broadcasts don't reach, on another subnet or a VPN such as ZeroTier or Tailscale, are added by address under Other consoles
+- **System link over your network** — Settings → Network → System link → LAN: haku-based-mac devices on the same Wi-Fi network find each other as Xbox consoles on a LAN do. Devices the network's broadcasts don't reach, on another subnet or a VPN such as ZeroTier or Tailscale, are added by address under Other consoles
 - **XLink Kai** — system link over the Internet through an XLink Kai engine running on a computer on your network; its web page picks the game's arena
 - **Console identity** — each console has its own serial number, network address and online key. A device whose hard disk was copied from another one offers to make itself a new identity, since two consoles with one identity can't see each other
 
@@ -65,7 +65,7 @@ System link, stability and compatibility improvements.
 GPUs beyond Adreno (experimental).
 
 ### GPUs
-- **Mali, Xclipse and PowerVR (experimental)** — hakuX runs on GPUs other than Adreno: features they lack are replaced (BC and 4444 textures decoded up front, standard border colours, the push block in a buffer, D32S8 depth), and known driver bugs are worked around (`hw/xbox/hle/vk/quirks.c`). Burnout 3 and Mercenaries run cleanly on a Pixel 8 (Mali-G715)
+- **Mali, Xclipse and PowerVR (experimental)** — haku-based-mac runs on GPUs other than Adreno: features they lack are replaced (BC and 4444 textures decoded up front, standard border colours, the push block in a buffer, D32S8 depth), and known driver bugs are worked around (`hw/xbox/hle/vk/quirks.c`). Burnout 3 and Mercenaries run cleanly on a Pixel 8 (Mali-G715)
 - **Vulkan 1.1 drivers** — GPUs whose drivers stop at Vulkan 1.1 (Valhall Mali on older or vendor-capped drivers, Qualcomm's own older drivers, early Xclipse, PowerVR BXM) run through a compatibility layer (`hw/xbox/hle/vk/compat.c`)
 - **Older GPUs without descriptor indexing (experimental)** — Bifrost Mali (G71, G72, G76, G52) and PowerVR Rogue: each draw binds its own textures, and depth is clamped in the shader where the GPU can't
 - **Adreno** — unchanged: every replacement is off where the GPU has the feature.
@@ -91,7 +91,7 @@ A new core replaces xemu's QEMU-based one.
 - **Controllers** — each physical controller routed to a player with its own mapping; the on-screen controller adds to player 1
 
 ### New features
-- **Updates** — hakuX looks for a newer release on GitHub when it starts and on demand (Settings → Updates); one found shows its notes and installs from there
+- **Updates** — haku-based-mac looks for a newer release on GitHub when it starts and on demand (Settings → Updates); one found shows its notes and installs from there
 - **Frontends** — a game launched from ES-DE or another frontend returns to it when it closes
 - **Console clock** — follows the phone's time and time zone, or a time set by hand (Settings → Console → Clock)
 - **Start errors** — a game that can't start says why (the file can't be read, isn't an Xbox disc, or its program can't load) and goes back to the library
@@ -110,7 +110,7 @@ A new core replaces xemu's QEMU-based one.
 - **On-screen controller** — the menu button is a green dot
 - **Large screens** — Android 16 keeps the landscape lock (the app is declared a game)
 - **Storage** — JIT symbol maps left by earlier builds (gigabytes on some devices) are deleted at start
-- **Backups** — hakuX's data is left out of Android's cloud backups and device transfers
+- **Backups** — haku-based-mac's data is left out of Android's cloud backups and device transfers
 - **Library** — savestate thumbnails and driver ZIPs load off the main thread
 
 ## v0.3.1
@@ -159,7 +159,7 @@ A new core replaces xemu's QEMU-based one.
 
 ### Improvements
 - **Simplified FPS overlay** — shows only FPS count
-- **Unified log tags** — all logcat output uses hakuX prefix. Filter with: `adb logcat | grep hakuX`
+- **Unified log tags** — all logcat output uses haku-based-mac prefix. Filter with: `adb logcat | grep haku-based-mac`
 - **HDD cache clear on background thread** — prevents ANR on large images
 
 ## v0.2.0
@@ -167,7 +167,7 @@ A new core replaces xemu's QEMU-based one.
 ### New Features
 - **OpenGL ES renderer** — experimental alternative to Vulkan, selectable in Graphics settings
 - **EEPROM editor** — change Xbox language, video standard, resolution modes, aspect ratio, refresh rate
-- **Settings index** — reorganized into 4 sections: hakuX Data, Graphics, Debug, EEPROM
+- **Settings index** — reorganized into 4 sections: haku-based-mac Data, Graphics, Debug, EEPROM
 - **System file pickers** — change MCPX ROM, Flash ROM, HDD image from settings
 - **HDD export** — save a copy of the Xbox HDD to any folder
 - **Games folder in settings** — moved from library screen to settings

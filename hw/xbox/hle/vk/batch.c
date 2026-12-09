@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — strip batching.
+ * haku-based-mac HLE GPU — strip batching.
  *
  * A title draws its meshes as many short triangle strips with nothing
  * changing between them (Blinx: ~500k strip draws a second, state every ~20
@@ -18,6 +18,7 @@
 #include "hw/xbox/hle/vk/batch.h"
 
 #include "hw/xbox/hle/hle.h"
+#include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 
 #ifdef __ANDROID__
@@ -102,7 +103,7 @@ static bool put(uint32_t first, uint32_t count, bool restart)
     }
     g_b.pos += need;
     g_b.n += need;
-    return true;
+    return !hle_quirk(HLE_QUIRK_NO_BATCH);
 }
 
 bool hle_batch_draw(VkCommandBuffer cb, VkPrimitiveTopology prim, uint32_t first, uint32_t count)
@@ -138,7 +139,7 @@ start:
     g_b.base = first;
     g_b.draws = 1;
     g_b.n = 0;
-    return true;
+    return !hle_quirk(HLE_QUIRK_NO_BATCH);
 }
 
 void hle_batch_slot(unsigned slot)
@@ -160,7 +161,7 @@ void hle_batch_stats(uint64_t *batches, uint64_t *merged)
 
 static bool batch_wanted(void)
 {
-    const char *e = getenv("HAKUX_HLE_BATCH");
+    const char *e = getenv("HAKU_BASED_MAC_HLE_BATCH");
     if (e) {
         return atoi(e) != 0;
     }
@@ -170,17 +171,17 @@ static bool batch_wanted(void)
         return atoi(v) != 0;
     }
 #endif
-    return true;
+    return !hle_quirk(HLE_QUIRK_NO_BATCH);
 }
 
 void hle_batch_init(void)
 {
     if (g_b.buf || !batch_wanted()) {
-        hle_log("hakuX-hle-back", "strip batching %s", g_b.buf ? "on" : "off");
+        hle_log("haku-based-mac-hle-back", "strip batching %s", g_b.buf ? "on" : "off");
         return;
     }
     if (!g_hvk.caps.eds2) {             /* restart is the pipelines' then, off (vk/draw.c) */
-        hle_log("hakuX-hle-back", "strip batching off: no dynamic primitive restart");
+        hle_log("haku-based-mac-hle-back", "strip batching off: no dynamic primitive restart");
         return;
     }
     const VkDeviceSize size = (VkDeviceSize)SLOTS * SLOT_INDICES * 4;
@@ -204,13 +205,13 @@ void hle_batch_init(void)
     if (mt < 0 || R.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_b.mem) != VK_SUCCESS) {
         R.vkDestroyBuffer(g_hvk.dev, g_b.buf, NULL);
         g_b.buf = VK_NULL_HANDLE;
-        hle_log("hakuX-hle-back", "strip batching off: no index memory");
+        hle_log("haku-based-mac-hle-back", "strip batching off: no index memory");
         return;
     }
     R.vkBindBufferMemory(g_hvk.dev, g_b.buf, g_b.mem, 0);
     R.vkMapMemory(g_hvk.dev, g_b.mem, 0, size, 0, (void **)&g_b.map);
     g_b.on = g_b.map != NULL;
-    hle_log("hakuX-hle-back", "strip batching %s (%u KiB of indices per frame slot)", g_b.on ? "on" : "off",
+    hle_log("haku-based-mac-hle-back", "strip batching %s (%u KiB of indices per frame slot)", g_b.on ? "on" : "off",
             SLOT_INDICES * 4 / 1024);
 }
 

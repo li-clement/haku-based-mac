@@ -1,5 +1,5 @@
 /*
- * hakuX native core — what the native core gives the HLE GPU
+ * haku-based-mac native core — what the native core gives the HLE GPU
  * (hw/xbox/hle/host.h): the guest's registers at a probe, guest memory
  * by VA, the JIT and configuration. Write tracking of guest RAM
  * is dirty.c's, the GPU device's interrupts and display timing dev/nv2a.c's.
@@ -139,11 +139,11 @@ const char *hle_host_base_path(void)
 {
     static char path[256];
     if (!path[0]) {
-        const char *b = getenv("HAKUX_NATIVE_BASE");
+        const char *b = getenv("HAKU_BASED_MAC_NATIVE_BASE");
 #ifdef __ANDROID__
         snprintf(path, sizeof(path), "%s/", b ? b : "/data/local/tmp/native/hle");
 #else
-        snprintf(path, sizeof(path), "%s/", b ? b : "/tmp/hakux-native/hle");
+        snprintf(path, sizeof(path), "%s/", b ? b : "/tmp/haku-based-mac/hle");
 #endif
         for (char *p = path + 1; *p; p++) {
             if (*p == '/') {
@@ -231,7 +231,7 @@ void *hle_host_vk_loader(void)
             }
         }
         const char *cands[8] = {
-            getenv("HAKUX_VULKAN_LIB"),
+            getenv("HAKU_BASED_MAC_VULKAN_LIB"),
             "libvulkan.1.dylib",
             sdk_vk_path[0] ? sdk_vk_path : NULL,
             sdk_mvk_path[0] ? sdk_mvk_path : NULL,
@@ -253,13 +253,13 @@ void *hle_host_vk_loader(void)
             }
         }
         if (!gipa) {
-            nc_log("hakuX-native-hle", "未找到可用的 macOS Vulkan Loader (请检查 VULKAN_SDK 或 libvulkan.1.dylib)");
+            nc_log("haku-based-mac-native-hle", "未找到可用的 macOS Vulkan Loader (请检查 VULKAN_SDK 或 libvulkan.1.dylib)");
         }
 #else
         void *lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
         gipa = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : NULL;
         if (!gipa) {
-            nc_log("hakuX-native-hle", "no Vulkan loader: %s", dlerror());
+            nc_log("haku-based-mac-native-hle", "no Vulkan loader: %s", dlerror());
         }
 #endif
     }

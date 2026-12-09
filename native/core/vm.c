@@ -1,5 +1,5 @@
 /*
- * hakuX native core — guest memory.
+ * haku-based-mac native core — guest memory.
  */
 #include "native/core/vm.h"
 #include "native/compat/platform.h"
@@ -110,7 +110,7 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
     vm->host_page = pg > (long)NC_PAGE ? (uint32_t)pg : NC_PAGE;
     /* 16 KiB 模式假设 host_page 是 4 KiB 的整数倍（通常 16384，子页数 <= 8） */
     if ((vm->host_page & (NC_PAGE - 1)) != 0 || vm->host_page / NC_PAGE > 8u) {
-        nc_log("hakuX-native", "vm: unsupported host page size %u", vm->host_page);
+        nc_log("haku-based-mac-native", "vm: unsupported host page size %u", vm->host_page);
         return false;
     }
 
@@ -119,7 +119,7 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
     void *r = mmap(NULL, vm->reservation_len, PROT_NONE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (r == MAP_FAILED) {
-        nc_log("hakuX-native", "vm: reserve failed: %s", strerror(errno));
+        nc_log("haku-based-mac-native", "vm: reserve failed: %s", strerror(errno));
         return false;
     }
     vm->reservation = r;
@@ -131,9 +131,9 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
     const char *mf = getenv("NC_RAM_MEMFD");
     vm->ram_fd = mf && atoi(mf) ? -1 : hle_uma_ram_fd(ram_size);
     if (vm->ram_fd < 0) {
-        vm->ram_fd = nc_create_anon_shm("hakux-ram", ram_size);
+        vm->ram_fd = nc_create_anon_shm("haku-based-mac-ram", ram_size);
         if (vm->ram_fd < 0) {
-            nc_log("hakuX-native", "vm: guest RAM shm/memfd failed: %s", strerror(errno));
+            nc_log("haku-based-mac-native", "vm: guest RAM shm/memfd failed: %s", strerror(errno));
             return false;
         }
     }
@@ -167,7 +167,7 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
      * write-protected (dirty tracking applies to guest accesses). */
     void *phys = mmap(NULL, ram_size, PROT_READ | PROT_WRITE, MAP_SHARED, vm->ram_fd, 0);
     if (phys == MAP_FAILED) {
-        nc_log("hakuX-native", "vm: RAM view failed: %s", strerror(errno));
+        nc_log("haku-based-mac-native", "vm: RAM view failed: %s", strerror(errno));
         return false;
     }
     vm->phys = phys;
@@ -184,7 +184,7 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
      * as on the Xbox: devices whose DMA pointers the title hasn't set yet
      * (the APU's notifiers and FE writes, for one) write near address 0. */
     nc_vm_claim_phys(vm, 0, 0x10000);
-    nc_log("hakuX-native", "vm: guest base %p, RAM %u MiB, host page %u KiB", (void *)vm->base, ram_size >> 20,
+    nc_log("haku-based-mac-native", "vm: guest base %p, RAM %u MiB, host page %u KiB", (void *)vm->base, ram_size >> 20,
            vm->host_page >> 10);
     return true;
 }
@@ -196,7 +196,7 @@ static void record_rmap(NcVm *vm, uint32_t va, uint32_t pa)
     if (prev && prev != va && vm->pte[prev / NC_PAGE] == (pa | NC_PTE_VALID)) {
         static unsigned s_warned;
         if (s_warned++ < 16) {
-            nc_log("hakuX-native", "vm: pa %08x mapped at %08x is mapped again at %08x", pa, prev, va);
+            nc_log("haku-based-mac-native", "vm: pa %08x mapped at %08x is mapped again at %08x", pa, prev, va);
         }
     }
     vm->rmap[page] = va;
@@ -272,12 +272,12 @@ static bool map_16k(NcVm *vm, uint32_t va, uint32_t pa, uint32_t len)
     const bool window = va == NC_CONTIG_WINDOW || va == NC_GPU_WINDOW;
     if (window) {
         if ((va | pa | len) & (hp - 1u)) {
-            nc_log("hakuX-native", "vm: unaligned window map va=%08x pa=%08x len=%x", va, pa, len);
+            nc_log("haku-based-mac-native", "vm: unaligned window map va=%08x pa=%08x len=%x", va, pa, len);
             return false;
         }
         void *want = vm->base + va;
         if (mmap(want, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, vm->ram_fd, pa) != want) {
-            nc_log("hakuX-native", "vm: map va=%08x pa=%08x len=%x failed: %s", va, pa, len, strerror(errno));
+            nc_log("haku-based-mac-native", "vm: map va=%08x pa=%08x len=%x failed: %s", va, pa, len, strerror(errno));
             return false;
         }
         for (uint32_t off = 0; off < len; off += NC_PAGE) {
@@ -305,7 +305,7 @@ static bool map_16k(NcVm *vm, uint32_t va, uint32_t pa, uint32_t len)
             if (vm->slot_pa[vslot] == NC_SLOT_EMPTY) {
                 if (mmap(vm->base + slot_va, hp, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, vm->ram_fd, spa) !=
                     vm->base + slot_va) {
-                    nc_log("hakuX-native", "vm: direct 16k map slot=%08x pa=%08x failed: %s", slot_va, spa,
+                    nc_log("haku-based-mac-native", "vm: direct 16k map slot=%08x pa=%08x failed: %s", slot_va, spa,
                            strerror(errno));
                     return false;
                 }
@@ -342,7 +342,7 @@ bool nc_vm_map(NcVm *vm, uint32_t va, uint32_t pa, uint32_t len)
 {
     if ((va | pa | len) & (NC_PAGE - 1) || (uint64_t)pa + len > vm->ram_size ||
         (uint64_t)va + len > (1ull << 32)) {
-        nc_log("hakuX-native", "vm: bad map va=%08x pa=%08x len=%x", va, pa, len);
+        nc_log("haku-based-mac-native", "vm: bad map va=%08x pa=%08x len=%x", va, pa, len);
         return false;
     }
     if (vm->host_page > NC_PAGE) {
@@ -351,7 +351,7 @@ bool nc_vm_map(NcVm *vm, uint32_t va, uint32_t pa, uint32_t len)
     void *want = vm->base + va;
     void *m = mmap(want, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, vm->ram_fd, pa);
     if (m != want) {
-        nc_log("hakuX-native", "vm: map va=%08x pa=%08x len=%x failed: %s", va, pa, len,
+        nc_log("haku-based-mac-native", "vm: map va=%08x pa=%08x len=%x failed: %s", va, pa, len,
                strerror(errno));
         return false;
     }
@@ -688,7 +688,7 @@ static void check_unmapped(const NcVm *vm, uint32_t p, uint32_t pages, void *ra)
             warned++;
             Dl_info di;
             const uintptr_t base = dladdr((void *)check_unmapped, &di) ? (uintptr_t)di.dli_fbase : 0;
-            nc_log("hakuX-native", "vm: allocated pa %08x (of %u pages) while %08x still maps it, from +%lx",
+            nc_log("haku-based-mac-native", "vm: allocated pa %08x (of %u pages) while %08x still maps it, from +%lx",
                    (p + i) * NC_PAGE, pages, va, (unsigned long)((uintptr_t)ra - base));
         }
     }
@@ -753,7 +753,7 @@ void nc_vm_free_phys(NcVm *vm, uint32_t pa, uint32_t len)
             if (va && vm->pte[va / NC_PAGE] == ((p * NC_PAGE) | NC_PTE_VALID)) {
                 static unsigned s_warned;
                 if (s_warned++ < 16) {
-                    nc_log("hakuX-native", "vm: pa %08x freed while %08x still maps it", p * NC_PAGE, va);
+                    nc_log("haku-based-mac-native", "vm: pa %08x freed while %08x still maps it", p * NC_PAGE, va);
                 }
             }
         }
@@ -1626,7 +1626,7 @@ bool nc_vm_alloc_user_pages(NcVm *vm, uint32_t va, uint32_t len, bool zero)
                 }
                 const uint32_t pa = nc_vm_alloc_phys(vm, NC_PAGE, 0, vm->ram_size);
                 if (pa == UINT32_MAX || !nc_vm_map(vm, pva, pa, NC_PAGE)) {
-                    nc_log("hakuX-native", "vm: out of physical memory for %u KiB at %08x (%u KiB free)", len >> 10, va,
+                    nc_log("haku-based-mac-native", "vm: out of physical memory for %u KiB at %08x (%u KiB free)", len >> 10, va,
                            free_pages(vm) * (NC_PAGE >> 10));
                     rollback_user_pages(vm, va, rolled, nrolled);
                     free(rolled);
@@ -1750,7 +1750,7 @@ bool nc_vm_alloc_at(NcVm *vm, uint32_t va, uint32_t len, uint32_t *pa_out)
             }
         }
         if (pa == UINT32_MAX) {
-            nc_log("hakuX-native", "vm: out of physical memory for %u KiB at %08x (%u KiB free)", len >> 10, va,
+            nc_log("haku-based-mac-native", "vm: out of physical memory for %u KiB at %08x (%u KiB free)", len >> 10, va,
                    free_pages(vm) * (NC_PAGE >> 10));
             for (uint32_t p = va; p < va + done; p += NC_PAGE) {
                 const uint32_t got = nc_vm_phys(vm, p);

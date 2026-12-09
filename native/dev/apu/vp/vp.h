@@ -47,7 +47,7 @@ typedef struct MCPXAPUVoiceFilter {
      * src_callback_read; valid only for the duration of that synchronous
      * call. */
     uint8_t *cb_voice_cache;
-    /* HAKUX_AUDIO_SKIP_MUTED plumbing. Declared unconditionally to avoid ABI
+    /* HAKU_BASED_MAC_AUDIO_SKIP_MUTED plumbing. Declared unconditionally to avoid ABI
      * churn (2 bytes/voice); only read/written when the flag is enabled.
      * cb_skip_decode: set by voice_resample before src_callback_read, consumed
      *   inside voice_resample_callback -> voice_get_samples to null the per-

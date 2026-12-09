@@ -62,6 +62,26 @@ author: someone
   `tools/mods/` holds the generators (`doa2_120fps.py` writes
   `54430006.6/120fps/mod.txt` from the game's XBE).
 
+## Xbox scene cheat files (`cheats/<TITLE ID>/*.etm`, `*.xbtf`)
+
+The cheat files EvolutionX, Avalaunch and XBMC4Xbox ran (known there as
+trainers): x86 code for up to three title IDs with a list of options, run
+once before the game's entry point. haku-based-mac ships a built-in
+collection in `cheats/` (and packs it into `Contents/Resources/cheats` in
+the macOS `.app` bundle), organized by title ID; your own trainer files go
+in `~/Library/Application Support/haku-based-mac/cheats/<TITLE ID>/` (or can
+be imported from the **金手指 → 导入金手指文件...** menu). Each option is
+listed in the Cheats Manager (`Cmd+K`) with localized display names;
+per-game settings are saved in
+`~/Library/Application Support/haku-based-mac/cheats_cfg/<TITLE ID>.<VERSION>.cfg`
+as `xcheat=cheats/<TITLE ID>/<file>|<states>` (one `1` or `0` per option).
+Nearly all trainers compare the executable's build time (`default.xbe` header
+at `0x10114`) against the builds they were made for before patching:
+haku-based-mac inspects those build checks and hides trainers built for
+another release. `.xbtf` files also receive the helper routines XBMC4Xbox
+loads for them (code patch, hook, in-game key toggles). On the command line:
+`xcheat=<file>|<states>` and `cheat=<name>` (for `cheats.txt` entries).
+
 ## Cheats (`cheats.txt`)
 
 ```

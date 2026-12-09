@@ -39,6 +39,8 @@ static void test_ui_quad(void)
     n = hle_ff_ps_glsl(&pk, buf, sizeof(buf));
     HT_CHECK(n > 0);
     HT_CHECK(strstr(buf, "(t0 * vDiffuse)") != NULL);        /* MODULATE TEXTURE, DIFFUSE */
+    HT_CHECK(strstr(buf, "floor(cur.a * 255.0 + 0.5)") != NULL);
+    HT_CHECK(strstr(buf, "floor(pc.alpha_ref * 255.0 + 0.5)") != NULL);
     HT_CHECK(strstr(buf, "a >= r") != NULL);                  /* GREATEREQUAL */
     HT_CHECK(strstr(buf, "discard") != NULL);
     dump("ui", "frag");

@@ -60,9 +60,9 @@ While **[hakuX](https://github.com/rfandango/hakuX)** provides the core architec
 <td width="50%" valign="top">
 
 ### Native macOS Experience
-- **Self-contained `hakuX.app` bundle**: Packages `hakux_mac`, bundled dylibs, `AppIcon.icns`, and MoltenVK ICD config into a portable macOS `.app` signed ad-hoc for Apple Silicon.
+- **Self-contained `haku-based-mac.app` bundle**: Packages `haku-based-mac`, bundled dylibs, `AppIcon.icns`, and MoltenVK ICD config into a portable macOS `.app` signed ad-hoc for Apple Silicon.
 - **Cocoa Native Menu Bar**: Full macOS top menu integration for *File*, *Emulation*, *Video*, and *Help* (`Cmd+O` to open images, quick save/load, pause, mute, aspect ratio, FXAA, upscaling, fullscreen).
-- **Idle Splash & Drag-and-Drop**: Launches into a custom themed idle screen (`HakuXIdleView`) with radial Xbox green glow, crisp perspective grid, action buttons, and drag-and-drop booting for `.iso` and `.xiso` images.
+- **Idle Splash & Drag-and-Drop**: Launches into a custom themed idle screen (`HakuBasedMacIdleView`) with radial Xbox green glow, crisp perspective grid, action buttons, and drag-and-drop booting for `.iso` and `.xiso` images.
 - **Friendly `NSAlert` Diagnostics**: Clear native macOS alert dialogs for missing images, Vulkan/MoltenVK driver issues, savestate failures, or guest runtime stops.
 
 </td>
@@ -72,7 +72,7 @@ While **[hakuX](https://github.com/rfandango/hakuX)** provides the core architec
 - **FEXCore x86-32 ARM64 JIT**: Dedicated macOS compatibility patch ([`fex-macos.patch`](native/cmake/patches/fex-macos.patch)) adapting W^X JIT memory permissions, Mach/POSIX thread signal contexts, and Apple Silicon `CNTVCT` → Xbox 733 MHz `RDTSC` scaling.
 - **16 KiB Host ↔ 4 KiB Guest VM**: Split-slot 16 KiB host page assembly (`vm.c`), block compaction, and `W2` write-protection page faults that respect Apple Silicon's 16 KiB page size without breaking Xbox 4 KiB semantics.
 - **Iterative XDVDFS Traversal**: Stack-based preorder/inorder XDVDFS traversal with cycle-safe `visited` bitmaps — eliminates recursion depth truncation on deeply skewed third-party XISO trees (tested on 168-deep directories such as *Sega GT 2002*'s `afs/`).
-- **Savestates (`.hxs`) & Verification**: Quick save/load state support plus a dedicated `hakux_mac_smoke` M1–M4 hardware bring-up test binary and 15 HLE unit tests.
+- **Savestates (`.hxs`) & Verification**: Quick save/load state support plus a dedicated `haku_based_mac_smoke` M1–M4 hardware bring-up test binary and 15 HLE unit tests.
 
 </td>
 </tr>
@@ -104,7 +104,7 @@ While **[hakuX](https://github.com/rfandango/hakuX)** provides the core architec
 ## Screenshots
 
 <p align="center">
-  <img src="docs/media/idle-screen.png" alt="hakuX macOS Idle Screen" width="780"><br>
+  <img src="docs/media/idle-screen.png" alt="haku-based-mac Idle Screen" width="780"><br>
   <sub>Native macOS desktop frontend — idle splash view with drag-and-drop &amp; Cocoa menu bar integration</sub>
 </p>
 
@@ -168,16 +168,16 @@ Physical controllers (Xbox, PlayStation, Switch Pro, MFi, or standard HID gamepa
 - Your own legally dumped original Xbox game images (`.iso` or `.xiso`).
 - No Xbox BIOS, MCPX ROM, or pre-existing hard disk image is required.
 
-### Running the Desktop App (`hakuX.app`)
-1. Open `build/mac-m2/hakuX.app` (or drag it into `/Applications`).
+### Running the Desktop App (`haku-based-mac.app`)
+1. Open `build/mac-m2/haku-based-mac.app` (or drag it into `/Applications`).
 2. Either click **Open Game Image... (`Cmd+O`)** in the idle screen, use **File › Open Game Image...** from the top menu bar, or **drag and drop** an `.iso` / `.xiso` file directly onto the window.
 
-### Command-Line Usage (`hakux_mac` & `xboxrun`)
+### Command-Line Usage (`haku-based-mac` & `xboxrun`)
 
 Run the desktop frontend directly from terminal with optional arguments:
 
 ```bash
-./build/mac-m2/hakuX.app/Contents/MacOS/hakux_mac "/path/to/game.iso" \
+./build/mac-m2/haku-based-mac.app/Contents/MacOS/haku-based-mac "/path/to/game.iso" \
   aspect=auto fxaa=0 upscale=bilinear fullscreen=0 mute=0
 ```
 
@@ -230,25 +230,25 @@ Place the pinned third-party dependency checkouts (matching `android/README.md` 
 | `libslirp` | `4.7.0` (`26be815b`) |
 | `root/subprojects/nv2a_vsh_cpu` | `561fe80` |
 
-### 4. Configure, Build & Package `hakuX.app`
+### 4. Configure, Build & Package `haku-based-mac.app`
 
 ```bash
 cmake -S native -B build/mac-m2 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DNC_DEPS="$PWD/build/deps" \
-  -DHAKUX_BUILD_MAC_APP=ON \
-  -DHAKUX_BUILD_MAC_SMOKE=ON
+  -DHAKU_BASED_MAC_BUILD_MAC_APP=ON \
+  -DHAKU_BASED_MAC_BUILD_MAC_SMOKE=ON
 
-cmake --build build/mac-m2 --target xboxrun hakux_mac_smoke hakux_app -j
+cmake --build build/mac-m2 --target xboxrun haku_based_mac_smoke haku_based_mac_app -j
 ```
 
-This produces `build/mac-m2/xboxrun`, `build/mac-m2/hakux_mac_smoke`, and the self-contained application bundle `build/mac-m2/hakuX.app`.
+This produces `build/mac-m2/xboxrun`, `build/mac-m2/haku_based_mac_smoke`, and the self-contained application bundle `build/mac-m2/haku-based-mac.app`.
 
 ### 5. Run Verification Tests
 
 ```bash
 # macOS M1–M4 smoke suite (threads, 16 KiB VM, FEXCore JIT, MoltenVK, CVDisplayLink)
-./build/mac-m2/hakux_mac_smoke
+./build/mac-m2/haku_based_mac_smoke
 
 # Host HLE unit tests (15/15)
 cmake -S tests/hle -B build/hle-tests -G Ninja

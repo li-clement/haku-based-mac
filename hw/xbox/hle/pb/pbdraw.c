@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — push-buffer mode's drawing (pbdraw.h).
+ * haku-based-mac HLE GPU — push-buffer mode's drawing (pbdraw.h).
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
@@ -115,6 +115,7 @@ typedef struct PbObj {
     uint32_t id;
     HleSurfDesc d;
     uint64_t bound;                     /* when last bound as a target (g_pd.binds) */
+    uint64_t used;                      /* 最近一次绑定或作为 cube 采样时的 swaps 计数（owners_release） */
     bool cube;                          /* a cube texture's image, its faces' targets views */
     uint64_t written;                   /* g_pd.wseq at its last draw, clear or copy */
     uint64_t edge_hash[2];              /* its bytes on its first and last page (rt_cpu_sync) */
@@ -151,6 +152,8 @@ typedef struct PbTex {
     uint32_t pal_hash;
     uint64_t checked;                   /* the epoch it was last checked at */
     uint64_t edge_hash[2];              /* its bytes on its first and last pages, at definition */
+    uint64_t wmid;                      /* 纹理内部完整宿主页块的累计写序（防脏位被他处清除后漏更新） */
+    uint32_t w0, wl;                    /* 首尾宿主页块的累计写序 */
     bool ok;                            /* defined (else it can't be: not again) */
 } PbTex;
 
@@ -359,9 +362,15 @@ static void ff_regs_init(void)
     }
 }
 
+/* 最近设置的显示扫描起始物理地址（hle_pb_flipped 记录，用于判断真实主帧缓冲） */
+static uint32_t g_disp_starts[4];
+static unsigned g_disp_starts_next;
+
 bool hle_pbd_start(void)
 {
     memset(&g_pd, 0, sizeof(g_pd));
+    memset(g_disp_starts, 0, sizeof(g_disp_starts));
+    g_disp_starts_next = 0;
     ff_regs_init();
     vsh_forget();                           /* program memory starts empty */
     g_pd.next_id = 1;
@@ -375,7 +384,7 @@ bool hle_pbd_start(void)
         g_pd.cur[a][3] = 1.0f;
     }
     if (!hle_back_running() && hle_back_start() != 0) {
-        hle_log("hakuX-hle-pb", "no back end: push-buffer mode draws nothing");
+        hle_log("haku-based-mac-hle-pb", "no back end: push-buffer mode draws nothing");
         return false;
     }
     hle_disp_present_late(true);
@@ -528,7 +537,7 @@ static void device(uint32_t w, uint32_t h)
     g_pd.device = true;
     g_pd.disp_w = w;
     g_pd.disp_h = h;
-    hle_log("hakuX-hle-pb", "device %ux%u", w, h);
+    hle_log("haku-based-mac-hle-pb", "device %ux%u", w, h);
 }
 
 /* A linear target's size (w x h in, physical): the surface clip bounds only
@@ -573,9 +582,9 @@ static void linear_size(uint32_t pitch, uint32_t xfmt, uint32_t sx, uint32_t sy,
      * strip at the right (DOA3, NGB too), and its minimap pass (the clip a
      * 128 x 128 window low in it) made a 768 x 451 object of its own, drawn
      * and never shown */
-    static int tilew = -1;                  /* debug: HAKUX_HLE_PB_TILEW=0, the pitch's width (A/B) */
+    static int tilew = -1;                  /* debug: HAKU_BASED_MAC_HLE_PB_TILEW=0, the pitch's width (A/B) */
     if (tilew < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_TILEW");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_TILEW");
         tilew = !e || strcmp(e, "0");
     }
     const uint32_t dw = g_pd.disp_w * sx;
@@ -631,15 +640,16 @@ static void restored_pixels(PbObj *o)
 /* The slot a new object takes once all are used: the one bound longest ago
  * (never bound first), and never one still in use: the bound targets, the
  * one shown, a cube or its faces (views into it), a z-read's source, the
- * one just made (a bind makes its colour target, then its depth one).
- * NULL if every one is. */
-static PbObj *evict_slot(void)
+ * one just made (a bind makes its colour target, then its depth one), or one
+ * inside [keep_lo, keep_hi) (preparing a cube owner). NULL if every one is. */
+static PbObj *evict_slot(uint32_t keep_lo, uint32_t keep_hi)
 {
     PbObj *best = NULL;
     for (unsigned i = 0; i < g_pd.nobjs; i++) {
         PbObj *o = &g_pd.objs[i];
         bool busy = o->id == g_pd.rt || o->id == g_pd.ds || o->id == g_pd.shown_id ||
-                    o->id == g_pd.made || o->cube || o->d.parent;
+                    o->id == g_pd.made || o->cube || o->d.parent ||
+                    (keep_hi > keep_lo && o->d.pa >= keep_lo && o->d.pa < keep_hi);
         for (unsigned j = 0; j < g_pd.nzr && !busy; j++) {
             busy = g_pd.zr[j].src == o->id;
         }
@@ -648,6 +658,33 @@ static PbObj *evict_slot(void)
         }
     }
     return best;
+}
+
+static const HleSurfDesc *object_desc(uint32_t id);
+
+/* 若新创建目标的地址与现有立方体某面完全重合，则自动挂接为该立方体的又一面视图 */
+static void cube_face_join(PbObj *o)
+{
+    const HleFmtInfo *fi = hle_fmt_info(o->d.xfmt);
+    if (!fi || (fi->flags & (HLE_FI_DEPTH | HLE_FI_DXT)) || o->d.w != o->d.h) {
+        return;
+    }
+    for (unsigned i = 0; i < g_pd.nobjs; i++) {
+        const PbObj *v = &g_pd.objs[i];
+        const HleFmtInfo *vi = v != o && v->d.parent && v->d.pa == o->d.pa && v->d.w == o->d.w &&
+                               v->d.h == o->d.h ? hle_fmt_info(v->d.xfmt) : NULL;
+        const HleSurfDesc *c = vi && vi->bpp == fi->bpp ? object_desc(v->d.parent) : NULL;
+        if (c && c->faces == 6) {
+            o->d.parent = v->d.parent;
+            o->d.face = v->d.face;
+            static unsigned s_logged;
+            if (s_logged++ < 16) {
+                hle_log("haku-based-mac-hle-pb", "surface %u (%08x format %02x): a view of face %u of cube %u (first 16 "
+                        "logged)", o->id, o->d.pa, o->d.xfmt, o->d.face, o->d.parent);
+            }
+            return;
+        }
+    }
 }
 
 /* The object for a surface (memory, format, pitch, size), made the first
@@ -685,11 +722,11 @@ static uint32_t object(uint32_t pa, uint32_t xfmt, uint32_t pitch, uint32_t w, u
     if (g_pd.nobjs < MAX_OBJS) {
         o = &g_pd.objs[g_pd.nobjs++];
     } else {
-        o = evict_slot();
+        o = evict_slot(0, 0);
         if (!o) {
             static unsigned s_full;
             if (s_full++ < 8) {
-                hle_log("hakuX-hle-pb", "surface %08x: all %u objects in use (first 8 logged)", pa, MAX_OBJS);
+                hle_log("haku-based-mac-hle-pb", "surface %08x: all %u objects in use (first 8 logged)", pa, MAX_OBJS);
             }
             return 0;
         }
@@ -710,6 +747,7 @@ static uint32_t object(uint32_t pa, uint32_t xfmt, uint32_t pitch, uint32_t w, u
     o->d.pitch = pitch;
     o->d.levels = 1;
     o->d.faces = 1;
+    cube_face_join(o);
     uint32_t olen;
     o->display = coh_len(o, &olen) && coh_display_over(pa, olen);  /* a frame buffer's memory */
     o->shown_seq = o->display ? g_coh_shows : 0;
@@ -723,7 +761,7 @@ static uint32_t object(uint32_t pa, uint32_t xfmt, uint32_t pitch, uint32_t w, u
     }
     static unsigned s_logged;
     if (s_logged++ < 32) {
-        hle_log("hakuX-hle-pb", "surface %u: %08x format %02x %ux%u pitch %u", o->id, pa, xfmt, w, h,
+        hle_log("haku-based-mac-hle-pb", "surface %u: %08x format %02x %ux%u pitch %u", o->id, pa, xfmt, w, h,
                 pitch);
     }
     return o->id;
@@ -782,6 +820,41 @@ static void ds_written(void)
 }
 static bool edge_dirty(uint32_t page);
 
+/* 返回宿主页与 4 KiB 中较大的脏页划分粒度，避免 16 KiB 边缘块漏做字节校验 */
+static uint32_t dirty_gran(void)
+{
+    static uint32_t gran;
+    uint32_t g = __atomic_load_n(&gran, __ATOMIC_RELAXED);
+    if (!g) {
+        const size_t hp = hle_host_page_size();
+        g = hp > HLE_PAGE_SIZE ? (uint32_t)hp : HLE_PAGE_SIZE;
+        __atomic_store_n(&gran, g, __ATOMIC_RELAXED);
+    }
+    return g;
+}
+
+/* 判断 [lo & ~4095u, hi) 区间内任意 4 KiB 子页是否被标记为脏 */
+static bool edge_range_dirty(uint32_t lo, uint32_t hi)
+{
+    for (uint32_t p = lo & ~4095u; p < hi; p += 4096u) {
+        if (edge_dirty(p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 判断 [lo & ~4095u, hi) 区间内任意 4 KiB 子页写跟踪当前处于打开状态 */
+static bool range_host_open(uint32_t lo, uint32_t hi)
+{
+    for (uint32_t p = lo & ~4095u; p < hi; p += 4096u) {
+        if (hle_host_mem_open(p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A linear target's memory rarely starts and ends on a page: its first and
  * last page hold other data too. Judged by those pages' dirty bits alone, a
  * CPU write to that data counted as a write to the target, and its rows
@@ -791,30 +864,41 @@ static bool edge_dirty(uint32_t page);
  * write fell between the glow passes and the pass that adds the glow over
  * the scene, the scene was replaced by the memory's stale white for a frame
  * (sporadic white flashes, the HUD drawn over them). As textures do
- * (tex_written): the pages wholly inside the target count by their dirty
+ * (tex_written): the blocks wholly inside the target count by their dirty
  * bits, the first and last by the target's own bytes on them against their
  * hashes at the last sync. */
 static void span_edges_set(uint32_t lo, uint32_t len, uint64_t h[2])
 {
-    const uint32_t hi = lo + len, p0 = lo & ~4095u, pl = (hi - 1) & ~4095u;
-    h[0] = span_hash(lo, MIN(hi, p0 + 4096) - lo);
-    h[1] = pl != p0 ? span_hash(pl, hi - pl) : 0;
+    if (!len) {
+        h[0] = h[1] = 0;
+        return;
+    }
+    const uint32_t g = dirty_gran();
+    const uint32_t hi = lo + len, b0 = lo & ~(g - 1u), bl = (hi - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(hi, b0 + g);
+    h[0] = span_hash(lo, e0_hi - lo);
+    h[1] = bl != b0 ? span_hash(bl, hi - bl) : 0;
 }
 
 static bool span_written(uint32_t lo, uint32_t len, const uint64_t h[2])
 {
-    const uint32_t hi = lo + len, p0 = lo & ~4095u, pl = (hi - 1) & ~4095u;
-    static int whole = -1;                  /* debug: HAKUX_HLE_PB_RTEDGE=0, every page by its bit (A/B) */
+    if (!len) {
+        return false;
+    }
+    static int whole = -1;                  /* debug: HAKU_BASED_MAC_HLE_PB_RTEDGE=0, every page by its bit (A/B) */
     if (whole < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_RTEDGE");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_RTEDGE");
         whole = e && !strcmp(e, "0");
     }
     if (whole) {
         return hle_mem_written(lo, len);
     }
-    const bool mid = pl > p0 + 4096 && hle_mem_written(p0 + 4096, pl - p0 - 4096);
-    const bool first = edge_dirty(p0) && span_hash(lo, MIN(hi, p0 + 4096) - lo) != h[0];
-    const bool last = pl != p0 && edge_dirty(pl) && span_hash(pl, hi - pl) != h[1];
+    const uint32_t g = dirty_gran();
+    const uint32_t hi = lo + len, b0 = lo & ~(g - 1u), bl = (hi - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(hi, b0 + g);
+    const bool mid = bl > b0 + g && hle_mem_written(b0 + g, bl - b0 - g);
+    const bool first = edge_range_dirty(lo, e0_hi) && span_hash(lo, e0_hi - lo) != h[0];
+    const bool last = bl != b0 && edge_range_dirty(bl, hi) && span_hash(bl, hi - bl) != h[1];
     return mid || first || last;
 }
 
@@ -857,13 +941,13 @@ static bool obj_superseded(const PbObj *o)
     return o->mem_seq && o->written <= o->mem_seq;
 }
 
-/* debug: HAKUX_HLE_PB_RTLOG=1 logs the CPU's writes into targets, with the
+/* debug: HAKU_BASED_MAC_HLE_PB_RTLOG=1 logs the CPU's writes into targets, with the
  * swaps and display starts around them */
 static bool rtlog_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = getenv("HAKUX_HLE_PB_RTLOG") != NULL;
+        on = getenv("HAKU_BASED_MAC_HLE_PB_RTLOG") != NULL;
     }
     return on || g_dlog_left > 0;       /* and among the draw log's draws (debug.hakux.pbdraws) */
 }
@@ -880,7 +964,7 @@ static void rt_upload(PbObj *o, uint32_t id, bool used)
     o->cpu_used |= used;
     g_pd.rt_uploads++;
     if (rtlog_on()) {
-        hle_log("hakuX-hle-pb", "rt upload %u: %08x %ux%u pitch %u fmt %02x swap %llu", id,
+        hle_log("haku-based-mac-hle-pb", "rt upload %u: %08x %ux%u pitch %u fmt %02x swap %llu", id,
                 o->d.pa, o->d.w, o->d.h, o->d.pitch, o->d.xfmt, (unsigned long long)g_pd.swaps);
     }
 }
@@ -954,12 +1038,12 @@ static void wb_note(uint32_t pa, uint32_t len, uint64_t v)
  * and, leaving the loading screen, copies its front buffer into the texture
  * it fades the menu in from; the memory still held the TGA's bytes, and four
  * small upside-down copies of the picture faded in across the top of the
- * screen. HAKUX_HLE_PB_CPUWB=0: small targets only (A/B). */
+ * screen. HAKU_BASED_MAC_HLE_PB_CPUWB=0: small targets only (A/B). */
 static void writeback(uint32_t id)
 {
     static int cpu_wb = -1;
     if (cpu_wb < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_CPUWB");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_CPUWB");
         cpu_wb = !(e && !strcmp(e, "0"));
     }
     const HleSurfDesc *d = id ? object_desc(id) : NULL;
@@ -1069,7 +1153,7 @@ static void mode_sync(void)
     c->disp_w = w;
     c->disp_h = h;
     hle_fe_commit();
-    hle_log("hakuX-hle-pb", "display %ux%u: the video mode's (was %ux%u, the first target bound)", w, h,
+    hle_log("haku-based-mac-hle-pb", "display %ux%u: the video mode's (was %ux%u, the first target bound)", w, h,
             g_pd.disp_w, g_pd.disp_h);
     g_pd.disp_w = w;
     g_pd.disp_h = h;
@@ -1151,6 +1235,7 @@ static void sync_rt(void)
     for (unsigned i = 0; i < g_pd.nobjs; i++) {
         if (g_pd.objs[i].id == rt || g_pd.objs[i].id == ds) {
             g_pd.objs[i].bound = g_pd.binds;
+            g_pd.objs[i].used = g_pd.swaps;
         }
     }
     if (ds && ds != g_pd.ds) {
@@ -1326,7 +1411,7 @@ static void clear(uint32_t flags)
         c->rect[0] = r;
     }
     if (g_dlog_left > 0) {
-        hle_log("hakuX-hle-pb", "clear %02x rt %u ds %u colour %08x z %g s %u rect %d,%d-%d,%d of %ux%u",
+        hle_log("haku-based-mac-hle-pb", "clear %02x rt %u ds %u colour %08x z %g s %u rect %d,%d-%d,%d of %ux%u",
                 c->flags, g_pd.rt, g_pd.ds, c->color, c->z, c->stencil, r.x1, r.y1, r.x2, r.y2,
                 g_pd.rt_w, g_pd.rt_h);
     }
@@ -1368,7 +1453,7 @@ static void restored_display(void)
     c->disp_w = w;
     c->disp_h = h;
     hle_fe_commit();
-    hle_log("hakuX-hle-pb", "savestate: display %ux%u from the first frame swapped (was %ux%u, the first "
+    hle_log("haku-based-mac-hle-pb", "savestate: display %ux%u from the first frame swapped (was %ux%u, the first "
             "target bound)", w, h, g_pd.disp_w, g_pd.disp_h);
     g_pd.disp_w = w;
     g_pd.disp_h = h;
@@ -1394,6 +1479,75 @@ static void front_stale(const PbObj *o)
 
 static void shown_part(const PbObj *o, uint32_t ax, uint32_t ay, uint32_t *w, uint32_t *h);
 
+static bool display_start(uint32_t pa)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(g_disp_starts); i++) {
+        if (pa && __atomic_load_n(&g_disp_starts[i], __ATOMIC_ACQUIRE) == pa) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 按当前显示模式匹配并定位或建立位于 pa 处的真实扫描输出对象，避免误展示临时小靶或旧视图 */
+static uint32_t scanout_object(uint32_t pa)
+{
+    uint32_t pitch, xfmt;
+    unsigned hz;
+    hle_pb_display_mode_get(&pitch, &xfmt, &hz);
+    const HleFmtInfo *fi = pitch ? hle_fmt_info(xfmt) : NULL;
+    const uint32_t w = g_pd.disp_w, h = g_pd.disp_h;
+    if (!fi || (fi->flags & (HLE_FI_DEPTH | HLE_FI_DXT)) || pitch < w * (fi->bpp / 8) || !h ||
+        !display_start(pa)) {
+        return 0;
+    }
+    for (unsigned i = 0; i < g_pd.nobjs; i++) {
+        const HleSurfDesc *d = &g_pd.objs[i].d;
+        if (d->pa == pa && d->xfmt == xfmt && d->pitch == pitch && d->w == w && d->h >= h &&
+            !g_pd.objs[i].cube) {
+            return g_pd.objs[i].id;
+        }
+    }
+    if (!hle_mem_written(pa, pitch * h)) {
+        return 0;
+    }
+    const uint32_t id = object(pa, xfmt, pitch, w, h);
+    hle_mem_mark_written(pa, pitch * h);
+    return id;
+}
+
+static bool fb_layout(const PbObj *o, uint32_t pitch, uint32_t xfmt)
+{
+    if (pitch) {
+        return o->d.xfmt == xfmt && o->d.pitch == pitch;
+    }
+    const HleFmtInfo *fi = o->d.pitch ? hle_fmt_info(o->d.xfmt) : NULL;
+    return fi && !(fi->flags & (HLE_FI_DEPTH | HLE_FI_DXT));
+}
+
+/* 若 swap 时当前绑定了非扫描输出缓冲，则查找本帧在其之后完成写入的最新主帧缓冲展示 */
+static PbObj *frame_after(const PbObj *bound)
+{
+    uint32_t pitch, xfmt;
+    unsigned hz;
+    hle_pb_display_mode_get(&pitch, &xfmt, &hz);
+    if (!bound || display_start(bound->d.pa)) {
+        return NULL;
+    }
+    PbObj *best = NULL;
+    for (unsigned i = 0; i < g_pd.nobjs; i++) {
+        PbObj *o = &g_pd.objs[i];
+        if (o != bound && !o->cube && o->written > g_pd.swap_wseq && o->written > bound->written &&
+            fb_layout(o, pitch, xfmt) && covers_display(o) && display_start(o->d.pa) &&
+            (!best || o->written > best->written)) {
+            best = o;
+        }
+    }
+    return best;
+}
+
+static void owners_release(void);
+
 /* FLIP_INCREMENT_WRITE: the frame in the colour target is done; it goes to
  * the display (D3D's vblank handler shows it there too). The display scans
  * out D3D's back buffer, whatever is bound: a target smaller than the
@@ -1415,19 +1569,41 @@ static void swap(void)
     if (fo && g_disp_moded && g_pd.disp_w && g_pd.disp_h && fo->d.w < g_pd.disp_w &&
         fo->d.h < g_pd.disp_h) {
         PbObj *f = obj_of(g_pd.frame_rt);
-        if (f && f->written > g_pd.swap_wseq) {
+        const uint32_t so = f && f->written > g_pd.swap_wseq ? 0 : scanout_object(fo->d.pa);
+        if (so) {
+            static bool s_logged;
+            if (!s_logged) {
+                s_logged = true;
+                hle_log("haku-based-mac-hle-pb", "swap: frame buffer %08x shown as the video mode lays it out "
+                        "(bound as %ux%u)", fo->d.pa, fo->d.w, fo->d.h);
+            }
+            id = so;
+            fo = obj_of(so);
+            ax = ay = 1;
+        } else if (f && f->written > g_pd.swap_wseq) {
             id = g_pd.frame_rt;
             fo = f;
             ax = g_pd.frame_aa_x;
             ay = g_pd.frame_aa_y;
         }
     }
+    PbObj *fb = ax == 1 && ay == 1 ? frame_after(fo) : NULL;
+    if (fb) {
+        static bool s_logged;
+        if (!s_logged) {
+            s_logged = true;
+            hle_log("haku-based-mac-hle-pb", "swap: frame buffer %08x drawn after the target bound (%08x %ux%u): "
+                    "shown", fb->d.pa, fo->d.pa, fo->d.w, fo->d.h);
+        }
+        id = fb->id;
+        fo = fb;
+    }
     coh_shown(fo);                          /* the front buffer's path keeps its memory */
     /* memory the CPU wrote is the image now: nothing older to fill */
     front_stale(rt_cpu_sync(id) ? NULL : fo);
     g_pd.rt_fresh = true;
     if (rtlog_on()) {
-        hle_log("hakuX-hle-pb", "swap %llu: shows %u, %u bound (clears %llu draws %llu)",
+        hle_log("haku-based-mac-hle-pb", "swap %llu: shows %u, %u bound (clears %llu draws %llu)",
                 (unsigned long long)g_pd.swaps + 1, id, g_pd.rt, (unsigned long long)g_pd.clears,
                 (unsigned long long)g_pd.draws);
     }
@@ -1458,6 +1634,7 @@ static void swap(void)
     }
     g_pd.swap_wseq = g_pd.wseq;
     __atomic_store_n(&g_pd.ahead_pa, 0, __ATOMIC_RELEASE);
+    owners_release();
 }
 
 void hle_pbd_trap(void)
@@ -1469,7 +1646,7 @@ void hle_pbd_trap(void)
 static uint32_t object_at(uint32_t pa);
 
 /* A frame presented: the frame rate in the log every 5 s (perf A/B from
- * logcat: hakuX-hle-fps). */
+ * logcat: haku-based-mac-hle-fps). */
 static void fps_log(void)
 {
     static int64_t s_t0;
@@ -1480,7 +1657,7 @@ static void fps_log(void)
         s_t0 = now;
         s_n0 = s_n;
     } else if (now - s_t0 >= 5000000) {
-        hle_log("hakuX-hle-fps", "%.1f fps (%u frames in %.2f s)",
+        hle_log("haku-based-mac-hle-fps", "%.1f fps (%u frames in %.2f s)",
                 (s_n - s_n0) * 1e6 / (double)(now - s_t0), s_n - s_n0, (now - s_t0) / 1e6);
         s_t0 = now;
         s_n0 = s_n;
@@ -1561,7 +1738,7 @@ void hle_pbd_display(uint32_t pa, bool flip)
     if (!id) {
         static unsigned s_logged;
         if (s_logged++ < 4) {
-            hle_log("hakuX-hle-pb", "display start %08x: no render target there (not shown)", pa);
+            hle_log("haku-based-mac-hle-pb", "display start %08x: no render target there (not shown)", pa);
         }
         return;
     }
@@ -1576,7 +1753,7 @@ void hle_pbd_display(uint32_t pa, bool flip)
         return;
     }
     if (rtlog_on()) {
-        hle_log("hakuX-hle-pb", "display %08x: shows %u after swap %llu (was %u)", pa, id,
+        hle_log("haku-based-mac-hle-pb", "display %08x: shows %u after swap %llu (was %u)", pa, id,
                 (unsigned long long)g_pd.swaps, g_pd.shown_id);
     }
     present_now(id);
@@ -1610,7 +1787,7 @@ static bool present_flipped(void)
     hle_disp_present(id);
     fps_log();
     if (g_pd.flipped_presents++ < 4) {
-        hle_log("hakuX-hle-pb", "scanout: swap %u, flipped before it came, had no flip since: shown "
+        hle_log("haku-based-mac-hle-pb", "scanout: swap %u, flipped before it came, had no flip since: shown "
                 "(first 4 logged)", id);
     }
     return true;
@@ -1629,7 +1806,7 @@ void hle_pbd_scanout(void)
         const PbObj *o = obj_of(g_pd.shown_id);
         if (s_logged_for != g_pd.shown_ns) {
             s_logged_for = g_pd.shown_ns;
-            hle_log("hakuX-hle-pb", "scanout check: shown %u (%08x %ux%u) idle %lld ms, flips pending %u",
+            hle_log("haku-based-mac-hle-pb", "scanout check: shown %u (%08x %ux%u) idle %lld ms, flips pending %u",
                     g_pd.shown_id, o ? o->d.pa : 0, o ? o->d.w : 0, o ? o->d.h : 0,
                     (long long)((hle_now_ns() - g_pd.shown_ns) / 1000000),
                     __atomic_load_n(&g_pd.pend_head, __ATOMIC_ACQUIRE) -
@@ -1663,7 +1840,7 @@ void hle_pbd_scanout(void)
            !__atomic_compare_exchange_n(&g_pd.pend_tail, &tail, head, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
     }
     if (g_pd.scan_presents++ < 4) {
-        hle_log("hakuX-hle-pb", "scanout: the %s wrote the frame on screen (%u) and the title doesn't "
+        hle_log("haku-based-mac-hle-pb", "scanout: the %s wrote the frame on screen (%u) and the title doesn't "
                 "flip: shown again (first 4 logged)", cpu ? "CPU" : "GPU", g_pd.shown_id);
     }
     present_now(g_pd.shown_id);
@@ -1678,7 +1855,7 @@ void hle_pbd_cpu_display(uint32_t pa)
     }
     hle_pb_display_mode_get(&pitch, &xfmt, &hz);
     if (!mode_size(0, &w, &h, &seq)) {
-        hle_log("hakuX-hle-pb", "frame buffer %08x: no video mode it fits (pitch %u format %02x): not shown", pa,
+        hle_log("haku-based-mac-hle-pb", "frame buffer %08x: no video mode it fits (pitch %u format %02x): not shown", pa,
                 pitch, xfmt);
         return;
     }
@@ -1695,7 +1872,7 @@ void hle_pbd_cpu_display(uint32_t pa)
     coh_shown(o);
     rt_upload(o, id, false);
     present_now(id);
-    hle_log("hakuX-hle-pb", "frame buffer %08x %ux%u format %02x: the title draws it with the CPU (no GPU device), "
+    hle_log("haku-based-mac-hle-pb", "frame buffer %08x %ux%u format %02x: the title draws it with the CPU (no GPU device), "
             "shown as written", pa, w, h, xfmt);
 }
 
@@ -1710,7 +1887,7 @@ void hle_pbd_gamma(const uint8_t rgb[3][256])
     hle_fe_commit();
     static unsigned s_logged;
     if (s_logged++ < 4) {
-        hle_log("hakuX-hle-pb", "gamma ramp r=%u,%u,%u,%u g=%u,%u b=%u,%u", rgb[0][0], rgb[0][64],
+        hle_log("haku-based-mac-hle-pb", "gamma ramp r=%u,%u,%u,%u g=%u,%u b=%u,%u", rgb[0][0], rgb[0][64],
                 rgb[0][128], rgb[0][255], rgb[1][128], rgb[1][255], rgb[2][128], rgb[2][255]);
     }
 }
@@ -1787,7 +1964,7 @@ void hle_pbd_overlay(bool show)
     }
     static unsigned s_logged;
     if (s_logged++ < 4 || g_dlog_left > 0) {
-        hle_log("hakuX-hle-pb", "overlay %s: %ux%u -> %d,%d-%d,%d", on ? "on" : "off", w, h,
+        hle_log("haku-based-mac-hle-pb", "overlay %s: %ux%u -> %d,%d-%d,%d", on ? "on" : "off", w, h,
                 on ? dst[0] : 0, on ? dst[1] : 0, on ? dst[2] : 0, on ? dst[3] : 0);
     }
 }
@@ -1806,6 +1983,10 @@ void hle_pb_flipped(uint32_t start)
      * 9-14 ms on, and juddered). The swap that comes is marked flipped, for
      * when no flip follows it (hle_pbd_scanout). */
     const uint32_t pa = start & 0x0FFFFFFFu;
+    if (pa && !display_start(pa)) {
+        const unsigned slot = g_disp_starts_next++ % ARRAY_SIZE(g_disp_starts);
+        __atomic_store_n(&g_disp_starts[slot], pa, __ATOMIC_RELEASE);
+    }
     if (pa && __atomic_load_n(&g_pd.ahead_pa, __ATOMIC_ACQUIRE) == pa) {
         __atomic_store_n(&g_pd.flipped_pa, pa, __ATOMIC_RELEASE);
     }
@@ -2057,6 +2238,21 @@ static uint32_t object_at(uint32_t pa)
     return best ? best->id : 0;
 }
 
+/* 查找位于 pa 且行距与尺寸足以覆盖 w x h 线性纹理的最新写入颜色目标 */
+static PbObj *rows_at(uint32_t pa, uint32_t pitch, uint32_t w, uint32_t h)
+{
+    PbObj *best = NULL;
+    for (unsigned i = 0; pitch && i < g_pd.nobjs; i++) {
+        PbObj *o = &g_pd.objs[i];
+        const HleFmtInfo *oi = o->d.pa == pa && !o->cube && !o->d.parent && o->d.pitch == pitch &&
+                               o->d.w >= w && o->d.h >= h ? hle_fmt_info(o->d.xfmt) : NULL;
+        if (oi && !(oi->flags & HLE_FI_DEPTH) && (!best || o->written > best->written)) {
+            best = o;
+        }
+    }
+    return best;
+}
+
 /* A colour target whose memory is exactly face f of a cube (w x w texels
  * of bytes each at pa + f * stride): swizzled, or linear rows of w. */
 static bool face_target(const PbObj *o, uint32_t pa, uint32_t w, uint32_t bytes)
@@ -2078,10 +2274,28 @@ static bool face_target(const PbObj *o, uint32_t pa, uint32_t w, uint32_t bytes)
  * 2002's sun cube for its cars' highlights is cleared black each frame
  * through linear targets (five faces) and its sun drawn into the sixth
  * swizzled: with swizzled faces only, no cube, and the cars were white. */
+/* 为立方体 owner 对象分配槽位：优先空闲槽，否则驱逐最久未用槽并避开 [lo, hi) 自身面目标 */
+static PbObj *owner_slot(uint32_t lo, uint32_t hi)
+{
+    if (g_pd.nobjs < MAX_OBJS) {
+        return &g_pd.objs[g_pd.nobjs++];
+    }
+    PbObj *o = evict_slot(lo, hi);
+    if (o) {
+        coh_forget(o);
+        HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
+        x->after = 0;
+        x->id = o->id;
+        hle_fe_commit();
+    }
+    return o;
+}
+
 static uint32_t cube_of_targets(uint32_t pa, uint32_t code, uint32_t w, uint32_t stride)
 {
     for (unsigned i = 0; i < g_pd.nobjs; i++) {
         if (g_pd.objs[i].cube && g_pd.objs[i].d.pa == pa && g_pd.objs[i].d.w == w) {
+            g_pd.objs[i].used = g_pd.swaps;
             return g_pd.objs[i].id;
         }
     }
@@ -2096,32 +2310,38 @@ static uint32_t cube_of_targets(uint32_t pa, uint32_t code, uint32_t w, uint32_t
                 xfmt = g_pd.objs[i].d.xfmt;
             }
         }
-        if (!found || g_pd.nobjs >= MAX_OBJS) {
+        if (!found) {
             return 0;
         }
     }
-    PbObj *c = &g_pd.objs[g_pd.nobjs++];
+    PbObj *c = owner_slot(pa, pa + 6 * stride);
+    if (!c) {
+        return 0;
+    }
     memset(c, 0, sizeof(*c));
     c->id = g_pd.next_id++;
     c->cube = true;
+    c->used = g_pd.swaps;
     c->d = (HleSurfDesc){ .id = c->id, .xfmt = xfmt, .w = w, .h = w, .pa = pa, .levels = 1, .faces = 6 };
     HleCmdObj *oc = begin(HLE_OP_OBJ_CREATE, sizeof(*oc));
     oc->s = c->d;
     hle_fe_commit();
     for (unsigned f = 0; f < 6; f++) {
+        /* 将旧面目标上已渲染的最新图像拷贝到新建视图中，再销毁旧独立图像 */
+        uint32_t old[8], nold = 0, newest_old = 0, newest_view = 0;
+        uint64_t newest = 0;
         for (unsigned i = 0; i < g_pd.nobjs; i++) {
             PbObj *o = &g_pd.objs[i];
             if (!face_target(o, pa + f * stride, w, bytes)) {
                 continue;
             }
-            /* the face's own image goes; the target is a view from now on */
-            HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
-            x->after = 0;
-            x->id = o->id;
-            hle_fe_commit();
             if (g_pd.rt == o->id) {
                 g_pd.rt = 0;                /* bound again at the next draw */
                 g_pd.rt_dirty = true;
+            }
+            const uint32_t was = o->id;
+            if (nold < ARRAY_SIZE(old)) {
+                old[nold++] = was;
             }
             o->id = g_pd.next_id++;
             o->d.id = o->id;
@@ -2132,11 +2352,106 @@ static uint32_t cube_of_targets(uint32_t pa, uint32_t code, uint32_t w, uint32_t
             HleCmdObj *v = begin(HLE_OP_OBJ_CREATE, sizeof(*v));
             v->s = o->d;
             hle_fe_commit();
+            if (o->written > newest) {
+                newest = o->written;
+                newest_old = was;
+                newest_view = o->id;
+            }
+        }
+        if (newest_old) {
+            HleCmdCopy *cp = begin(HLE_OP_COPY, sizeof(*cp));
+            memset(cp, 0, sizeof(*cp));
+            cp->src = newest_old;
+            cp->dst = newest_view;
+            cp->nrects = 1;
+            cp->rect[0] = (HleRect){ 0, 0, (int32_t)w, (int32_t)w };
+            hle_fe_commit();
+        }
+        for (uint32_t k = 0; k < nold; k++) {
+            HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
+            x->after = 0;
+            x->id = old[k];
+            hle_fe_commit();
         }
     }
-    hle_log("hakuX-hle-pb", "cube %u: %ux%u at %08x (face stride %x) from its face targets", c->id,
+    hle_log("haku-based-mac-hle-pb", "cube %u: %ux%u at %08x (face stride %x) from its face targets", c->id,
             w, w, pa, stride);
     return c->id;
+}
+
+/* 当对象槽位紧张且存在闲置超过 OWNER_IDLE 帧的立方体 owner 时，拆分其面视图回独立对象以释放槽位 */
+#define OWNER_IDLE 60
+#define OWNER_ROOM 16
+static void owners_release(void)
+{
+    for (unsigned n = 0; n < 2 && g_pd.nobjs + OWNER_ROOM > MAX_OBJS; n++) {
+        PbObj *c = NULL;
+        uint64_t c_used = 0;
+        for (unsigned i = 0; i < g_pd.nobjs; i++) {
+            PbObj *o = &g_pd.objs[i];
+            if (!o->cube || o->id == g_pd.shown_id) {
+                continue;
+            }
+            uint64_t used = o->used;
+            bool busy = false;
+            for (unsigned j = 0; j < g_pd.nobjs && !busy; j++) {
+                const PbObj *v = &g_pd.objs[j];
+                if (v->d.parent == o->id) {
+                    used = MAX(used, v->used);
+                    busy = v->id == g_pd.rt || v->id == g_pd.ds || v->id == g_pd.shown_id;
+                    for (unsigned k = 0; k < g_pd.nzr && !busy; k++) {
+                        busy = g_pd.zr[k].src == v->id;
+                    }
+                }
+            }
+            if (!busy && g_pd.swaps - used >= OWNER_IDLE && (!c || used < c_used)) {
+                c = o;
+                c_used = used;
+            }
+        }
+        if (!c) {
+            return;
+        }
+        unsigned faces = 0;
+        for (unsigned j = 0; j < g_pd.nobjs; j++) {
+            PbObj *v = &g_pd.objs[j];
+            if (v->d.parent != c->id) {
+                continue;
+            }
+            const uint32_t was = v->id;
+            v->id = g_pd.next_id++;
+            v->d.id = v->id;
+            v->d.parent = 0;
+            v->d.face = 0;
+            HleCmdObj *oc = begin(HLE_OP_OBJ_CREATE, sizeof(*oc));
+            oc->s = v->d;
+            hle_fe_commit();
+            HleCmdCopy *cp = begin(HLE_OP_COPY, sizeof(*cp));
+            memset(cp, 0, sizeof(*cp));
+            cp->src = was;
+            cp->dst = v->id;
+            cp->nrects = 1;
+            cp->rect[0] = (HleRect){ 0, 0, (int32_t)v->d.w, (int32_t)v->d.h };
+            hle_fe_commit();
+            HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
+            x->after = 0;
+            x->id = was;
+            hle_fe_commit();
+            faces++;
+        }
+        HleCmdObjDestroy *x = begin(HLE_OP_OBJ_DESTROY, sizeof(*x));
+        x->after = 0;
+        x->id = c->id;
+        hle_fe_commit();
+        hle_log("haku-based-mac-hle-pb", "cube %u at %08x: unused %llu swaps, %u targets its own again (%u objects)",
+                c->id, c->d.pa, (unsigned long long)(g_pd.swaps - c_used), faces, g_pd.nobjs - 1);
+        PbObj *last = &g_pd.objs[--g_pd.nobjs];
+        if (c != last) {
+            *c = *last;
+            g_pd.rt_obj = g_pd.rt_obj == last ? c : g_pd.rt_obj;
+            g_pd.ds_obj = g_pd.ds_obj == last ? c : g_pd.ds_obj;
+        }
+    }
 }
 
 static const HleSurfDesc *object_desc(uint32_t id)
@@ -2177,7 +2492,7 @@ bool hle_pbd_blit_images(uint32_t sbase, uint32_t sp, uint32_t dbase, uint32_t d
     uint32_t src = object_at(sbase), dst = object_at(dbase);
     PbObj *so = obj_of(src), *dd = obj_of(dst);
     if (g_dlog_left > 0) {
-        hle_log("hakuX-hle-pb", "blit %08x/%u -> %08x/%u bpp %u %ux%u from %u,%u to %u,%u objects %u -> %u",
+        hle_log("haku-based-mac-hle-pb", "blit %08x/%u -> %08x/%u bpp %u %ux%u from %u,%u to %u,%u objects %u -> %u",
                 sbase, sp, dbase, dp, bpp, w, h, ix, iy, ox, oy, src, dst);
     }
     if (so && so->d.pitch && !dd && dp) {
@@ -2369,7 +2684,7 @@ static void tex_evict(void)
         g_pd.tex[h] = keep[i];
     }
     g_pd.ntex = nkeep;
-    hle_log("hakuX-hle-pb", "textures: table full, the %u checked longest ago dropped (%u kept)", n - nkeep,
+    hle_log("haku-based-mac-hle-pb", "textures: table full, the %u checked longest ago dropped (%u kept)", n - nkeep,
             nkeep);
 }
 
@@ -2446,7 +2761,7 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, const uint8_t map[4],
         c->s = (HleSurfDesc){ .id = g_pd.zr[i].id, .xfmt = halves ? xfmt : HLE_XFMT_LIN_A8R8G8B8,
                               .w = w, .h = h, .pa = pa, .pitch = w * bpp, .levels = 1, .faces = 1 };
         hle_fe_commit();
-        hle_log("hakuX-hle-pb", "texture %08x (%ux%u) reads depth target %u", pa, w, h, src->id);
+        hle_log("haku-based-mac-hle-pb", "texture %08x (%ux%u) reads depth target %u", pa, w, h, src->id);
     }
     /* What the CPU wrote into the memory since is the memory's now: its rows
      * go into the texture's image, and the back end converts the depth image
@@ -2461,7 +2776,7 @@ static uint32_t zread(uint32_t pa, uint32_t w, uint32_t h, const uint8_t map[4],
             const int32_t pt[1][2] = { { 0, 0 } };
             hle_res_upload(g_pd.zr[i].id, pa, w * bpp, 1, &r, pt);
             if (g_pd.zr_uploads++ < 8) {
-                hle_log("hakuX-hle-pb", "texture %08x over depth target %u: the CPU's writes (%ux%u, "
+                hle_log("haku-based-mac-hle-pb", "texture %08x over depth target %u: the CPU's writes (%ux%u, "
                         "first 8 logged)", pa, src->id, w, h);
             }
             span_edges_set(pa, len, g_pd.zr[i].edge_hash);
@@ -2495,11 +2810,30 @@ static uint64_t span_hash(uint32_t pa, uint32_t len)
     return m ? XXH3_64bits(m, len) : 0;
 }
 
+/* 返回纹理内部完整宿主页块的累计写序，并输出首尾宿主页块的累计写序 */
+static uint64_t tex_wseq(const PbTex *t, uint32_t *w0, uint32_t *wl)
+{
+    const uint32_t g = dirty_gran();
+    const uint32_t lo = t->pa, hi = lo + t->bytes;
+    const uint32_t b0 = lo & ~(g - 1u), bl = (hi - 1u) & ~(g - 1u);
+    const uint64_t sum = hle_mem_wseq_sum(lo, t->bytes, w0, wl);
+    return sum - *w0 - (bl != b0 ? *wl : 0);
+}
+
 static void tex_edges_set(PbTex *t)
 {
-    const uint32_t lo = t->pa, hi = lo + t->bytes, p0 = lo & ~4095u, pl = (hi - 1) & ~4095u;
-    t->edge_hash[0] = span_hash(lo, MIN(hi, p0 + 4096) - lo);
-    t->edge_hash[1] = pl != p0 ? span_hash(pl, hi - pl) : 0;
+    if (!t->bytes) {
+        t->edge_hash[0] = t->edge_hash[1] = 0;
+        t->wmid = 0;
+        t->w0 = t->wl = 0;
+        return;
+    }
+    const uint32_t g = dirty_gran();
+    const uint32_t lo = t->pa, hi = lo + t->bytes, b0 = lo & ~(g - 1u), bl = (hi - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(hi, b0 + g);
+    t->edge_hash[0] = span_hash(lo, e0_hi - lo);
+    t->edge_hash[1] = bl != b0 ? span_hash(bl, hi - bl) : 0;
+    t->wmid = tex_wseq(t, &t->w0, &t->wl);
 }
 
 static bool edge_dirty(uint32_t page)
@@ -2507,16 +2841,29 @@ static bool edge_dirty(uint32_t page)
     return hle_host_mem_dirty((uint32_t)(hle_ram_addr_base() + page));
 }
 
-static bool tex_written(const PbTex *t)
+static bool tex_written(PbTex *t)
 {
     if (!t->bytes) {
         return false;
     }
-    const uint32_t lo = t->pa, hi = lo + t->bytes, p0 = lo & ~4095u, pl = (hi - 1) & ~4095u;
-    const bool mid = pl > p0 + 4096 && hle_mem_written(p0 + 4096, pl - p0 - 4096);
-    const bool first = edge_dirty(p0) && span_hash(lo, MIN(hi, p0 + 4096) - lo) != t->edge_hash[0];
-    const bool last = pl != p0 && edge_dirty(pl) && span_hash(pl, hi - pl) != t->edge_hash[1];
-    return mid || first || last;
+    const uint32_t g = dirty_gran();
+    const uint32_t lo = t->pa, hi = lo + t->bytes, b0 = lo & ~(g - 1u), bl = (hi - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(hi, b0 + g);
+    uint32_t w0, wl;
+    const uint64_t wmid = tex_wseq(t, &w0, &wl);
+    const bool dirty = bl > b0 + g && hle_mem_written(b0 + g, bl - b0 - g);
+    if (dirty || wmid != t->wmid) {
+        return true;
+    }
+    if ((w0 != t->w0 || edge_range_dirty(lo, e0_hi)) && span_hash(lo, e0_hi - lo) != t->edge_hash[0]) {
+        return true;
+    }
+    if (bl != b0 && (wl != t->wl || edge_range_dirty(bl, hi)) && span_hash(bl, hi - bl) != t->edge_hash[1]) {
+        return true;
+    }
+    t->w0 = w0;
+    t->wl = wl;
+    return false;
 }
 
 /* Palettes hashed, by address (direct-mapped), their bytes kept for the
@@ -2650,6 +2997,22 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin)
         if (oi && !!(oi->flags & HLE_FI_DEPTH) == want_depth && (!best || o->bound > best->bound) &&
             (want_depth || !coh_mem_newer(o))) {
             best = o;
+        }
+    }
+    /* 线性纹理优先匹配满足行距与尺寸的目标，避免同址旧或异布局渲染目标误命中导致读取黑色图像 */
+    if (fi && (fi->flags & HLE_FI_LIN) && !want_depth && !dxt) {
+        const uint32_t tp = R(NV097_SET_TEXTURE_CONTROL1 + b) >> 16;
+        const uint32_t tr = R(NV097_SET_TEXTURE_IMAGE_RECT + b);
+        PbObj *fit = rows_at(pa, tp, tr >> 16, tr & 0xFFFF);
+        if (fit && !coh_mem_newer(fit)) {
+            best = fit;
+        } else if (best && best != g_pd.rt_obj &&
+                   (!best->d.pitch || (tr >> 16) > best->d.w || (tr & 0xFFFF) > best->d.h)) {
+            const uint64_t lv = coh_land(best);
+            if (lv) {
+                coh_wait(lv);
+            }
+            best = NULL;
         }
     }
     if (best) {
@@ -2838,7 +3201,7 @@ static void drawlog(const HleCmdDraw *d, bool ff)
                       R(NV097_SET_TEXTURE_CONTROL1 + b), R(NV097_SET_TEXTURE_IMAGE_RECT + b),
                       R(0x1B08 + b), R(0x1B24 + b));
     }
-    hle_log("hakuX-hle-pb", "draw %llu: %s prim %u count %u rt %u ds %u nbind %u stride %u surf "
+    hle_log("haku-based-mac-hle-pb", "draw %llu: %s prim %u count %u rt %u ds %u nbind %u stride %u surf "
             "[f%08x c%08x z%08x p%08x clip %08x %08x mask %08x] f0 %08x %08x %08x %08x n %08x at %x/%x/%x bl %x/%08x "
             "z %x/%x/%x po %x %08x %08x skin %x va01 %08x %08x zclip %08x %08x zmm %x%s",
             (unsigned long long)g_pd.draws, ff ? "ff" : "prog", d->prim, d->count, g_pd.rt, g_pd.ds,
@@ -2867,25 +3230,25 @@ static void kick(void)
  * and writes the report (time stamp, pixels, status 0) once the GPU has
  * run them. A report written at once with no pixels hid every object
  * Fable tests for occlusion. */
-/* debug (A/B of the GPU's cost): HAKUX_HLE_PB_NOVIS=1, no occlusion queries:
+/* debug (A/B of the GPU's cost): HAKU_BASED_MAC_HLE_PB_NOVIS=1, no occlusion queries:
  * every visibility test reports all its pixels passed (pbmode.c) */
 bool hle_pbd_novis(void)
 {
     static int off = -1;
     if (off < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_NOVIS");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_NOVIS");
         off = e && !strcmp(e, "1");
     }
     return off;
 }
 
-/* debug: HAKUX_HLE_PB_KICK_MS, the periodic submit boundary's interval
+/* debug: HAKU_BASED_MAC_HLE_PB_KICK_MS, the periodic submit boundary's interval
  * (default 4; 0: none, a frame's swap submits) */
 static int64_t kick_interval_ns(void)
 {
     static int64_t ns = -1;
     if (ns < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_KICK_MS");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_KICK_MS");
         ns = e ? (int64_t)atoi(e) * 1000000 : 4000000;
     }
     return ns;
@@ -2981,7 +3344,7 @@ static unsigned writeback_range(uint32_t pa, uint32_t end, bool gpu_newer, const
             /* the title's data is there now (a texture defined from it), over
              * a target the coherence keeps too: its image would be landed */
             if (gpu_newer) {
-                hle_log("hakuX-hle-pb", "%s: surface %u (%08x %ux%u) kept: textures took its memory since "
+                hle_log("haku-based-mac-hle-pb", "%s: surface %u (%08x %ux%u) kept: textures took its memory since "
                         "its last draw", what, next->id, next->d.pa, next->d.w, next->d.h);
             }
             kept++;
@@ -3017,13 +3380,13 @@ static unsigned writeback_range(uint32_t pa, uint32_t end, bool gpu_newer, const
         wb_note(next->d.pa, len, v);
         *lv = MAX(*lv, v);
         if (!gpu_newer) {
-            hle_log("hakuX-hle-pb", "%s %08x+%u: surface %u (%08x %ux%u) written back", what, pa, end - pa,
+            hle_log("haku-based-mac-hle-pb", "%s %08x+%u: surface %u (%08x %ux%u) written back", what, pa, end - pa,
                     next->id, next->d.pa, next->d.w, next->d.h);
         }
         n++;
     }
     if (gpu_newer) {
-        hle_log("hakuX-hle-pb", "%s: %u surfaces written back, %u whose memory is newer kept", what, n, kept);
+        hle_log("haku-based-mac-hle-pb", "%s: %u surfaces written back, %u whose memory is newer kept", what, n, kept);
     }
     return n;
 }
@@ -3053,7 +3416,7 @@ bool hle_pbd_keep_wait(uint64_t timeout_ns)
     const int64_t t0 = hle_now_ns();
     while (__atomic_load_n(&g_keep.done, __ATOMIC_ACQUIRE) != r) {
         if ((uint64_t)(hle_now_ns() - t0) > timeout_ns) {
-            hle_log("hakuX-hle-pb", "kept memory: the decoder did not get to it in %llu ms",
+            hle_log("haku-based-mac-hle-pb", "kept memory: the decoder did not get to it in %llu ms",
                     (unsigned long long)(timeout_ns / 1000000));
             return false;
         }
@@ -3087,7 +3450,7 @@ static void front_fill(uint32_t pa, uint32_t len)
     const int64_t t0 = hle_now_ns();
     while (__atomic_load_n(&g_front.done, __ATOMIC_ACQUIRE) != r) {
         if (hle_now_ns() - t0 > 100000000) {
-            hle_log("hakuX-hle-pb", "front buffer %08x: the decoder did not copy the frame in 100 ms "
+            hle_log("haku-based-mac-hle-pb", "front buffer %08x: the decoder did not copy the frame in 100 ms "
                     "(the CPU writes over older memory)", pa);
             return;
         }
@@ -3107,7 +3470,7 @@ void hle_pbd_front_serve(void)
         return;
     }
     if (rtlog_on()) {
-        hle_log("hakuX-hle-pb", "front buffer %08x+%u: the CPU's first write, shown %u", g_front.pa,
+        hle_log("haku-based-mac-hle-pb", "front buffer %08x+%u: the CPU's first write, shown %u", g_front.pa,
                 g_front.len, g_pd.shown_id);
     }
     if (g_pd.on && g_pd.device) {
@@ -3297,13 +3660,13 @@ static void draw_inline(void)
  * write to their pages waits for the draws (the barrier); a range whose
  * pages made a write wait (the CPU rewrites them while the GPU reads) is
  * copied to the arena instead. Crimson Sea copied the same meshes about 2000
- * times a frame, a fifth of its decoder. HAKUX_HLE_VB_COPY=1 keeps the
+ * times a frame, a fifth of its decoder. HAKU_BASED_MAC_HLE_VB_COPY=1 keeps the
  * copies (A/B), as in D3D mode. */
 static bool vb_in_place(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = g_hram.zero_copy && !getenv("HAKUX_HLE_VB_COPY");
+        on = g_hram.zero_copy && !getenv("HAKU_BASED_MAC_HLE_VB_COPY");
     }
     return on;
 }
@@ -3321,16 +3684,16 @@ void hle_pbd_boundary(uint64_t value)
     hle_back_urgent();
 }
 
-/* debug: HAKUX_HLE_PB_VBRACE=1 (via debug.hakux.env), a vertex range copied
+/* debug: HAKU_BASED_MAC_HLE_PB_VBRACE=1 (via debug.hakux.env), a vertex range copied
  * again in the same frame with other bytes than its last copy is logged
- * (hakuX-hle-pb vbrace): the CPU rewrote vertices between two draws. posoff
+ * (haku-based-mac-hle-pb vbrace): the CPU rewrote vertices between two draws. posoff
  * is the position's offset in a vertex (-1: none), hashed apart: a changed
  * position moves the draw's depth. */
 static void vbrace(uint32_t from, uint32_t len, uint32_t stride, int posoff, const uint8_t *copy)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HAKUX_HLE_PB_VBRACE");
+        const char *e = getenv("HAKU_BASED_MAC_HLE_PB_VBRACE");
         on = e && atoi(e) > 0;
     }
     if (!on) {
@@ -3353,7 +3716,7 @@ static void vbrace(uint32_t from, uint32_t len, uint32_t stride, int posoff, con
     unsigned i = (from ^ (from >> 12) ^ len * 31u) & 255u;
     if (t[i].from == from && t[i].len == len && t[i].swap == g_pd.swaps && t[i].h != h &&
         (++logged <= 16 || (logged & 255) == 0)) {
-        hle_log("hakuX-hle-pb", "vbrace: %08x+%u stride %u copied for draw %llu with other %s "
+        hle_log("haku-based-mac-hle-pb", "vbrace: %08x+%u stride %u copied for draw %llu with other %s "
                 "than for draw %llu, %.3f ms before (swap %llu; GET/PUT then %08x/%08x, now %08x/%08x)",
                 from, len, stride,
                 (unsigned long long)g_pd.draws, t[i].hp != hp ? "positions" : "bytes (positions same)",
@@ -3465,7 +3828,7 @@ static bool vb_realign(HleCmdDraw *d, unsigned b, const uint8_t *src, uint32_t f
     static bool said;
     if (!said) {
         said = true;
-        hle_log("hakuX-hle-pb", "vb_align: a binding of stride %u at %08x copied with its attributes aligned "
+        hle_log("haku-based-mac-hle-pb", "vb_align: a binding of stride %u at %08x copied with its attributes aligned "
                 "(stride %u)", st, from, ns);
     }
     for (unsigned i = 0; i < na; i++) {
@@ -3570,7 +3933,7 @@ static void draw_arrays(void)
      * snowy town as ~17k short strips a frame, which as indexed draws went to
      * the GPU one by one at ~1.7 us each, and the frame took the GPU 30 ms
      * at 2x (26 fps; 30 at 3x in D3D mode, whose strips were joined). */
-    if (hi - lo + 1 == n && pt != NV2A_PRIM_QUADS && pt != NV2A_PRIM_LINE_LOOP) {
+    if (hi - lo + 1 == n && !hle_draw_prim_converted(pt)) {
         bool seq = true;
         for (uint32_t i = 0; i < n && seq; i++) {
             seq = g_pd.idx[i] == lo + i;
@@ -3592,7 +3955,7 @@ static void draw_arrays(void)
         skip(SK_DRAW_ARRAYS_ARENA2);
         return;
     }
-    if (pt == NV2A_PRIM_QUADS || pt == NV2A_PRIM_LINE_LOOP) {
+    if (hle_draw_prim_converted(pt)) {
         for (uint32_t i = 0; i < n; i++) {
             g_pd.idx16[i] = (uint16_t)(g_pd.idx[i] - lo);
         }
@@ -3616,7 +3979,7 @@ static void draw(void)
     if (!g_pd.rt && !g_pd.ds) {
         skip(SK_DRAW_NO_TARGET);
         if (g_dlog_left > 0) {
-            hle_log("hakuX-hle-pb", "skipped draw: no target (surface format %08x colour %08x zeta "
+            hle_log("haku-based-mac-hle-pb", "skipped draw: no target (surface format %08x colour %08x zeta "
                     "%08x pitch %08x clip %08x %08x)", R(NV097_SET_SURFACE_FORMAT),
                     R(NV097_SET_SURFACE_COLOR_OFFSET), R(NV097_SET_SURFACE_ZETA_OFFSET),
                     R(NV097_SET_SURFACE_PITCH), R(NV097_SET_SURFACE_CLIP_HORIZONTAL),
@@ -3633,7 +3996,7 @@ static void draw(void)
                 o += snprintf(t + o, sizeof(t) - (size_t)o, " %04x:%04x", g_pd.dm[i] >> 16,
                               g_pd.dm[i] & 0xFFFF);
             }
-            hle_log("hakuX-hle-pb", "skipped draw: no vertices (prim %u, methods%s)", g_pd.prim, t);
+            hle_log("haku-based-mac-hle-pb", "skipped draw: no vertices (prim %u, methods%s)", g_pd.prim, t);
         }
         return;
     }
@@ -3827,7 +4190,7 @@ static void launch_state_program(uint32_t start)
         if (!c->ok) {
             static unsigned logged;
             if (logged++ < 4) {
-                hle_log("hakuX-hle-pb", "state program at %u: not a program it can run", start);
+                hle_log("haku-based-mac-hle-pb", "state program at %u: not a program it can run", start);
             }
             return;
         }
@@ -3960,6 +4323,15 @@ void hle_pbd_method(uint32_t m, uint32_t v)
         break;
     case NV097_SET_BEGIN_END:
         if (v) {
+            if (g_pd.in_draw && (g_pd.nidx || g_pd.nimm || g_pd.ninl)) {
+                static unsigned s_told;
+                if (s_told++ < 4) {
+                    hle_log("haku-based-mac-hle-pb", "a begin with no end before it: the %u indices begun drawn first "
+                            "(first 4 logged)", g_pd.nidx);
+                }
+                g_pd.in_draw = false;
+                draw();
+            }
             g_pd.in_draw = true;
             g_pd.prim = v;
             g_pd.nidx = g_pd.nimm = g_pd.ninl = 0;
@@ -4107,11 +4479,13 @@ static bool coh_managed(const PbObj *o, uint32_t *len)
 /* Any thread: [pa, pa + len) as it is now (CohSnap) */
 static void coh_snap_take(uint32_t pa, uint32_t len, CohSnap *s)
 {
-    const uint32_t end = pa + len, p0 = pa & ~4095u, pl = (end - 1) & ~4095u;
+    const uint32_t g = dirty_gran();
+    const uint32_t end = pa + len, b0 = pa & ~(g - 1u), bl = (end - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(end, b0 + g);
     s->sum = hle_mem_wseq_sum(pa, len, &s->w0, &s->wl);
     s->bsum = hle_mem_wseq_blocks(pa, len);
-    s->h0 = (pa & 4095) || (p0 == pl && (end & 4095)) ? span_hash(pa, MIN(end, p0 + 4096) - pa) : 0;
-    s->hl = pl != p0 && (end & 4095) ? span_hash(pl, end - pl) : 0;
+    s->h0 = (pa & (g - 1u)) || (b0 == bl && (end & (g - 1u))) ? span_hash(pa, e0_hi - pa) : 0;
+    s->hl = bl != b0 && (end & (g - 1u)) ? span_hash(bl, end - bl) : 0;
     s->valid = true;
 }
 
@@ -4181,20 +4555,23 @@ static bool coh_mem_newer(PbObj *o)
         return false;
     }
     uint32_t w0, wl;
+    const uint32_t g = dirty_gran();
     const uint64_t sum = hle_mem_wseq_sum(o->d.pa, len, &w0, &wl);
-    const uint32_t end = o->d.pa + len, p0 = o->d.pa & ~4095u, pl = (end - 1) & ~4095u;
-    const bool e0 = (o->d.pa & 4095) || (p0 == pl && (end & 4095)), el = pl != p0 && (end & 4095);
+    const uint32_t end = o->d.pa + len, b0 = o->d.pa & ~(g - 1u), bl = (end - 1u) & ~(g - 1u);
+    const uint32_t e0_hi = MIN(end, b0 + g);
+    const bool e0 = (o->d.pa & (g - 1u)) || (b0 == bl && (end & (g - 1u)));
+    const bool el = bl != b0 && (end & (g - 1u));
     const bool m0 = e0 && w0 != o->snap.w0, ml = el && wl != o->snap.wl;
-    /* its own bytes hashed at a new count, while the page is written open
+    /* its own bytes hashed at a new count, while the host block is written open
      * (its stores there not counted), and before the counts are taken in */
     const bool due = o->absorb_swap != g_pd.swaps;
-    const bool h0 = m0 && (w0 != o->vw0 || due || hle_host_mem_open(p0));
-    const bool hl = ml && (wl != o->vwl || due || hle_host_mem_open(pl));
+    const bool h0 = m0 && (w0 != o->vw0 || due || range_host_open(o->d.pa, e0_hi));
+    const bool hl = ml && (wl != o->vwl || due || range_host_open(bl, end));
     const uint64_t in = sum - (e0 ? w0 : 0) - (el ? wl : 0);
     const uint64_t was = o->snap.sum - (e0 ? o->snap.w0 : 0) - (el ? o->snap.wl : 0);
     const bool newer = in != was ||
-                       (h0 && span_hash(o->d.pa, MIN(end, p0 + 4096) - o->d.pa) != o->snap.h0) ||
-                       (hl && span_hash(pl, end - pl) != o->snap.hl);
+                       (h0 && span_hash(o->d.pa, e0_hi - o->d.pa) != o->snap.h0) ||
+                       (hl && span_hash(bl, end - bl) != o->snap.hl);
     if (!newer) {
         o->vw0 = h0 ? w0 : o->vw0;
         o->vwl = hl ? wl : o->vwl;
@@ -4205,10 +4582,13 @@ static bool coh_mem_newer(PbObj *o)
             o->snap.w0 = w0;
             o->snap.wl = wl;
             if (m0) {
-                hle_host_mem_rearm(p0, 4096);
+                const uint32_t r0 = o->d.pa & ~4095u;
+                const uint32_t r0_end = (e0_hi + 4095u) & ~4095u;
+                hle_host_mem_rearm(r0, r0_end - r0);
             }
             if (ml) {
-                hle_host_mem_rearm(pl, 4096);
+                const uint32_t rl_end = (end + 4095u) & ~4095u;
+                hle_host_mem_rearm(bl, rl_end - bl);
             }
         }
         if (!(m0 || ml) || absorb) {
@@ -4312,7 +4692,7 @@ static uint64_t coh_land(PbObj *o)
     if (k < 0 || (!fb && (!o->d.pitch || !hle_res_ram_direct()))) {
         static unsigned s_logged;
         if (s_logged++ < 8) {
-            hle_log("hakuX-hle-pb", "target %u (%08x): no room to land its image (%s)", o->id, o->d.pa,
+            hle_log("haku-based-mac-hle-pb", "target %u (%08x): no room to land its image (%s)", o->id, o->d.pa,
                     k < 0 ? "landings" : "landing buffer");
         }
         return 0;
@@ -4580,7 +4960,7 @@ static uint64_t coh_fill(uint32_t pa, uint32_t len, bool read)
         if (s == FILL_ASKED && hle_now_ns() - t0 > 250000000 &&
             __atomic_compare_exchange_n(&g_fill.state, &s, FILL_GONE, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
-            hle_log("hakuX-hle-pb", "target %08x: the decoder did not take its landing in 250 ms "
+            hle_log("haku-based-mac-hle-pb", "target %08x: the decoder did not take its landing in 250 ms "
                     "(the guest reads older memory)", pa);
             break;
         }
@@ -5000,7 +5380,7 @@ bool hle_pbd_state_set(const HlePbdState *s, const float *imm, const uint32_t *i
     g_pd.draws = s->draws;
     if (s->vis_open) {
         /* the test's draws so far were counted by the run that saved */
-        hle_log("hakuX-hle-pb", "savestate: a visibility test was open; it counts from here");
+        hle_log("haku-based-mac-hle-pb", "savestate: a visibility test was open; it counts from here");
         vis_begin();
     }
     g_pd.rt_dirty = true;                   /* the targets bound again from the methods */

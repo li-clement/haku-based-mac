@@ -1,5 +1,5 @@
 /*
- * hakuX HLE GPU — Vulkan instance/device, floor + plus capability tiers.
+ * haku-based-mac HLE GPU — Vulkan instance/device, floor + plus capability tiers.
  */
 #include "hw/xbox/hle/base.h"
 
@@ -16,6 +16,33 @@
 #include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
 #endif
+
+/* 等价于 Vulkan Portability 规范中的 VkPhysicalDevicePortabilitySubsetFeaturesKHR，
+ * 在不依赖 VK_ENABLE_BETA_EXTENSIONS 宏的前提下显式查询并启用 MoltenVK 支持的子集特性 */
+#define HLE_VK_STYPE_PORTABILITY_SUBSET_FEATURES_KHR ((VkStructureType)1000163000)
+
+typedef struct HlePortabilitySubsetFeaturesKHR {
+    VkStructureType sType;
+    void *pNext;
+    VkBool32 constantAlphaColorBlendFactors;
+    VkBool32 events;
+    VkBool32 imageViewFormatReinterpretation;
+    VkBool32 imageViewFormatSwizzle;
+    VkBool32 imageView2DOn3DImage;
+    VkBool32 multisampleArrayImage;
+    VkBool32 mutableComparisonSamplers;
+    VkBool32 pointPolygons;
+    VkBool32 samplerMipLodBias;
+    VkBool32 separateStencilMaskRef;
+    VkBool32 shaderSampleRateInterpolationFunctions;
+    VkBool32 tessellationIsolines;
+    VkBool32 tessellationPointMode;
+    VkBool32 triangleFans;
+    VkBool32 vertexAttributeAccessBeyondStride;
+} HlePortabilitySubsetFeaturesKHR;
+_Static_assert(offsetof(HlePortabilitySubsetFeaturesKHR, vertexAttributeAccessBeyondStride) ==
+               sizeof(VkBaseOutStructure) + 14 * sizeof(VkBool32),
+               "HlePortabilitySubsetFeaturesKHR 字段布局需与 Vulkan 规范完全一致");
 
 HleVk g_hvk;
 static HleMutex g_queue_lock;
@@ -49,7 +76,7 @@ void hle_vk_lose(VkResult r, const char *what)
     }
     char why[160];
     snprintf(why, sizeof(why), "stopped responding (%s in %s)", hle_vk_result_text(r), what);
-    hle_log("hakuX-hle-back", "FATAL: the GPU %s: nothing more is drawn", why);
+    hle_log("haku-based-mac-hle-back", "FATAL: the GPU %s: nothing more is drawn", why);
     hle_tl_lose();
     hle_host_gpu_lost(why);
 }
@@ -70,7 +97,7 @@ bool hle_vk_check(VkResult r, const char *what)
     }
     static unsigned s_said;
     if (__atomic_fetch_add(&s_said, 1, __ATOMIC_RELAXED) < 16) {
-        hle_log("hakuX-hle-back", "vk: %s: %s", what, hle_vk_result_text(r));
+        hle_log("haku-based-mac-hle-back", "vk: %s: %s", what, hle_vk_result_text(r));
     }
     return false;
 }
@@ -131,7 +158,7 @@ static void chain(VkBaseOutStructure **tail, void *s)
     *tail = s;
 }
 
-/* debug.hakux.caps (else HAKUX_HLE_CAPS), read at device creation: "-name"
+/* debug.hakux.caps (else HAKU_BASED_MAC_HLE_CAPS), read at device creation: "-name"
  * turns a capability off, so its substitute runs (what other vendors'
  * drivers lack), e.g. "-bc,-vids,-push"; "-vk13" makes a 1.3 device a 1.1 one
  * (an instance of 1.1) */
@@ -143,8 +170,8 @@ static void caps_read(void)
 #ifdef __ANDROID__
     hle_prop_get("debug.hakux.caps", g_caps_v);
 #endif
-    if (!g_caps_v[0] && getenv("HAKUX_HLE_CAPS")) {
-        snprintf(g_caps_v, sizeof(g_caps_v), "%s", getenv("HAKUX_HLE_CAPS"));
+    if (!g_caps_v[0] && getenv("HAKU_BASED_MAC_HLE_CAPS")) {
+        snprintf(g_caps_v, sizeof(g_caps_v), "%s", getenv("HAKU_BASED_MAC_HLE_CAPS"));
     }
 }
 
@@ -185,11 +212,11 @@ static void caps_override(HleCaps *c)
             i++;
         }
         if (*t != '-' || i == ARRAY_SIZE(k_caps)) {
-            hle_log("hakuX-hle-back", "caps: \"%s\" ignored (\"-name\" turns one off)", t);
+            hle_log("haku-based-mac-hle-back", "caps: \"%s\" ignored (\"-name\" turns one off)", t);
             continue;
         }
         *(bool *)((char *)c + k_caps[i].off) = false;
-        hle_log("hakuX-hle-back", "caps: %s off (debug)", name);
+        hle_log("haku-based-mac-hle-back", "caps: %s off (debug)", name);
     }
 }
 
@@ -217,7 +244,7 @@ int hle_vk_init(void)
         if (gipa) {
             volkInitializeCustom(gipa);
         } else if (volkInitialize() != VK_SUCCESS) {
-            hle_log("hakuX-hle-back", "vk: volkInitialize failed");
+            hle_log("haku-based-mac-hle-back", "vk: volkInitialize failed");
             return -1;
         }
     }
@@ -228,7 +255,7 @@ int hle_vk_init(void)
     const bool force11 = caps_off("vk13");
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "hakuX-hle",
+        .pApplicationName = "haku-based-mac-hle",
         .apiVersion = force11 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3,
     };
     /* the window's surface (vk/swapchain.c): where the loader has it */
@@ -267,14 +294,14 @@ int hle_vk_init(void)
         .enabledExtensionCount = nix, .ppEnabledExtensionNames = iexts,
     };
     if (vkCreateInstance(&ici, NULL, &v->inst) != VK_SUCCESS) {
-        hle_log("hakuX-hle-back", "vk: vkCreateInstance failed");
+        hle_log("haku-based-mac-hle-back", "vk: vkCreateInstance failed");
         return -1;
     }
     volkLoadInstanceOnly(v->inst);
     uint32_t n = 1;
     vkEnumeratePhysicalDevices(v->inst, &n, &v->phys);
     if (!n) {
-        hle_log("hakuX-hle-back", "vk: no physical device");
+        hle_log("haku-based-mac-hle-back", "vk: no physical device");
         return -1;
     }
     vkGetPhysicalDeviceProperties(v->phys, &v->props);
@@ -294,7 +321,7 @@ int hle_vk_init(void)
         }
     }
     for (uint32_t i = 0; i < nq; i++) {
-        hle_log("hakuX-hle-back", "vk: queue family %u: flags %x, %u queues%s", i, qf[i].queueFlags,
+        hle_log("haku-based-mac-hle-back", "vk: queue family %u: flags %x, %u queues%s", i, qf[i].queueFlags,
                 qf[i].queueCount, i == v->qfam ? " (used)" : "");
     }
 
@@ -339,7 +366,7 @@ int hle_vk_init(void)
     bool e_eds1 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
     bool e_pcc = has_ext(ext, ne, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME);
     if (api < VK_API_VERSION_1_1) {     /* no vkGetPhysicalDeviceFeatures2 */
-        hle_log("hakuX-hle-back", "vk: \"%s\" is a Vulkan 1.0 device", v->props.deviceName);
+        hle_log("haku-based-mac-hle-back", "vk: \"%s\" is a Vulkan 1.0 device", v->props.deviceName);
         snprintf(g_hle_unavailable, sizeof(g_hle_unavailable), "%s lacks vulkan1.1",
                  v->props.deviceName);
         vkDestroyInstance(v->inst, NULL);
@@ -354,7 +381,7 @@ int hle_vk_init(void)
         for (uint32_t i = 0; i < mp.memoryTypeCount && o < (int)sizeof(mt) - 12; i++) {
             o += snprintf(mt + o, sizeof(mt) - (size_t)o, " %u:%x", i, mp.memoryTypes[i].propertyFlags);
         }
-        hle_log("hakuX-hle-back", "vk: memory: host_ptr=%d dma_buf=%d fd=%d ahb=%d, types%s",
+        hle_log("haku-based-mac-hle-back", "vk: memory: host_ptr=%d dma_buf=%d fd=%d ahb=%d, types%s",
                 has_ext(ext, ne, "VK_EXT_external_memory_host"),
                 has_ext(ext, ne, "VK_EXT_external_memory_dma_buf"),
                 has_ext(ext, ne, "VK_KHR_external_memory_fd"), e_ahb, mt);
@@ -380,6 +407,8 @@ int hle_vk_init(void)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT };
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR q_lr = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR };
+    HlePortabilitySubsetFeaturesKHR q_port = {
+        .sType = HLE_VK_STYPE_PORTABILITY_SUBSET_FEATURES_KHR };
     VkPhysicalDeviceVulkan13Features q13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkPhysicalDeviceVulkan12Features q12 = {
@@ -424,21 +453,32 @@ int hle_vk_init(void)
     if (e_eds3) chain(&tail, &q_eds3);
     if (e_gpl) chain(&tail, &q_gpl);
     if (e_lr) chain(&tail, &q_lr);
+    if (e_portability) chain(&tail, &q_port);
     vkGetPhysicalDeviceFeatures2(v->phys, &q);
     /* the limits the bindless set and the samplers need (Vulkan 1.2's: a 1.1
      * device fails the floor without them) */
+    /* 查询驱动 ID 与描述符索引/自定义边界色上限 */
+    VkPhysicalDeviceDriverProperties p_drv = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
     VkPhysicalDeviceCustomBorderColorPropertiesEXT p_cbc = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT };
     VkPhysicalDeviceVulkan12Properties p12 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
-        .pNext = e_cbc ? &p_cbc : NULL };
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
     VkPhysicalDeviceDescriptorIndexingProperties p_di = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES,
-        .pNext = e_cbc ? &p_cbc : NULL };
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES };
     VkPhysicalDeviceProperties2 p2 = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-        .pNext = v13 ? (void *)&p12 : e_di ? (void *)&p_di : e_cbc ? (void *)&p_cbc : NULL };
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    VkBaseOutStructure *ptail = (VkBaseOutStructure *)&p2;
+    if (v13) {
+        chain(&ptail, &p12);
+    } else {
+        if (e_di) chain(&ptail, &p_di);
+        if (v12 || has_ext(ext, ne, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) chain(&ptail, &p_drv);
+    }
+    if (e_cbc) chain(&ptail, &p_cbc);
     vkGetPhysicalDeviceProperties2(v->phys, &p2);
+    const VkDriverId drv_id = v13 ? p12.driverID : p_drv.driverID;
+    const bool is_moltenvk = drv_id == VK_DRIVER_ID_MOLTENVK;
     /* the bindless limits, from whichever struct has them */
     const uint32_t l_img = v13 ? p12.maxPerStageDescriptorUpdateAfterBindSampledImages
                                : p_di.maxPerStageDescriptorUpdateAfterBindSampledImages;
@@ -469,10 +509,12 @@ int hle_vk_init(void)
     need(c, q.features.largePoints, "largePoints");
     c->depth_clamp = q.features.depthClamp;
     need(c, ok_tl, "timelineSemaphore");
-    /* the bindless set: its arrays indexed nonuniformEXT, written while bound */
+    /* MoltenVK 的 Metal Argument Buffer 在 UPDATE_AFTER_BIND 期间更新共享描述符槽位
+     * 会出现资源驻留失效与槽位串读，导致隔帧全黑与纹理串采，因此默认关闭 bindless，
+     * 改走 fixed_bind 独立描述符集路径 */
     c->bindless = ok_rda && ok_pb && ok_uab && ok_nui &&
                   l_img >= 3 * HLE_MAX_IMAGES && l_set_img >= 3 * HLE_MAX_IMAGES &&
-                  l_smp >= HLE_MAX_SAMPLERS && l_set_smp >= HLE_MAX_SAMPLERS;
+                  l_smp >= HLE_MAX_SAMPLERS && l_set_smp >= HLE_MAX_SAMPLERS && !is_moltenvk;
     need(c, v->props.limits.maxBoundDescriptorSets >= 4, "4 descriptor sets");
     if (v13) {                          /* both required of a 1.3 driver */
         need(c, q13.synchronization2, "synchronization2");
@@ -537,7 +579,7 @@ int hle_vk_init(void)
     c->maint5 = has_ext(ext, ne, "VK_KHR_maintenance5");
     /* local read is dynamic rendering's: 1.3 devices only */
     c->local_read = v13 && e_lr && q_lr.dynamicRenderingLocalRead;
-    c->fbfetch = c->local_read && !getenv("HAKUX_HLE_NO_FBFETCH");
+    c->fbfetch = c->local_read && !getenv("HAKU_BASED_MAC_HLE_NO_FBFETCH");
     c->exec_props = has_ext(ext, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     c->aniso = q.features.samplerAnisotropy;
     c->host_query_reset = v13 ? q12.hostQueryReset : e_hqr && q_hqr.hostQueryReset;
@@ -555,7 +597,7 @@ int hle_vk_init(void)
         need(c, q.features.shaderSampledImageArrayDynamicIndexing, "sampledImageDynamicIndexing");
     }
     if (!c->floor_ok) {
-        hle_log("hakuX-hle-back", "vk: floor not met on \"%s\": missing %s",
+        hle_log("haku-based-mac-hle-back", "vk: floor not met on \"%s\": missing %s",
                 v->props.deviceName, c->missing);
         snprintf(g_hle_unavailable, sizeof(g_hle_unavailable), "%s lacks %s", v->props.deviceName,
                  c->missing);
@@ -597,6 +639,8 @@ int hle_vk_init(void)
         .sType = q_gpl.sType, .graphicsPipelineLibrary = VK_TRUE };
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR f_lr = {
         .sType = q_lr.sType, .dynamicRenderingLocalRead = VK_TRUE };
+    HlePortabilitySubsetFeaturesKHR f_port = q_port;
+    f_port.pNext = NULL;
     VkPhysicalDeviceVulkan13Features f13 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .synchronization2 = VK_TRUE, .dynamicRendering = VK_TRUE,
@@ -606,9 +650,10 @@ int hle_vk_init(void)
     VkPhysicalDeviceVulkan12Features f12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13,
         .timelineSemaphore = VK_TRUE, .bufferDeviceAddress = c->bda,
-        .runtimeDescriptorArray = VK_TRUE, .descriptorBindingPartiallyBound = VK_TRUE,
-        .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
-        .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
+        .runtimeDescriptorArray = c->bindless,
+        .descriptorBindingPartiallyBound = c->bindless,
+        .descriptorBindingSampledImageUpdateAfterBind = c->bindless,
+        .shaderSampledImageArrayNonUniformIndexing = c->bindless,
         .hostQueryReset = c->host_query_reset };
     VkPhysicalDeviceFeatures2 f = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = v13 ? &f12 : NULL };
@@ -664,6 +709,7 @@ int hle_vk_init(void)
     if (c->eds3) chain(&tail, &f_eds3);
     if (c->gpl) chain(&tail, &f_gpl);
     if (c->fbfetch) chain(&tail, &f_lr);
+    if (e_portability) chain(&tail, &f_port);
 
     const char *exts[32];
     uint32_t nx = 0;
@@ -726,7 +772,7 @@ int hle_vk_init(void)
         .enabledExtensionCount = nx, .ppEnabledExtensionNames = exts };
     VkResult r = vkCreateDevice(v->phys, &dci, NULL, &v->dev);
     if (r != VK_SUCCESS) {
-        hle_log("hakuX-hle-back", "vk: vkCreateDevice failed (%d)", r);
+        hle_log("haku-based-mac-hle-back", "vk: vkCreateDevice failed (%d)", r);
         vkDestroyInstance(v->inst, NULL);
         v->inst = VK_NULL_HANDLE;
         v->dev = VK_NULL_HANDLE;
@@ -741,7 +787,7 @@ int hle_vk_init(void)
     v->get_ahb_props = c->ahb ? (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
         vkGetDeviceProcAddr(v->dev, "vkGetAndroidHardwareBufferPropertiesANDROID") : NULL;
 #endif
-    hle_log("hakuX-hle-back", "vk: device \"%s\" api %u.%u.%u driver 0x%x floor=ok "
+    hle_log("haku-based-mac-hle-back", "vk: device \"%s\" api %u.%u.%u driver 0x%x floor=ok "
             "plus: gpl=%d eds3=%d dbuf=%d m5=%d sscaled=%d local_read=%d fbfetch=%d cache_control=%d "
             "swapchain=%d",
             v->props.deviceName, VK_API_VERSION_MAJOR(v->props.apiVersion),
@@ -749,7 +795,7 @@ int hle_vk_init(void)
             VK_API_VERSION_PATCH(v->props.apiVersion), v->props.driverVersion,
             c->gpl, c->eds3, c->descriptor_buffer, c->maint5, c->sscaled,
             c->local_read, c->fbfetch, c->cache_control, c->swapchain);
-    hle_log("hakuX-hle-back", "vk: bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
+    hle_log("haku-based-mac-hle-back", "vk: bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
             "x4444=%d d24s8=%d bda=%d ahb=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
             "bindless=%d depth_clamp=%d (0: the substitute runs)", c->bc, c->vids, c->push,
             c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda, c->ahb, c->vk13,

@@ -1,5 +1,5 @@
 /*
- * hakuX ARM64 信号上下文兼容层：统一封装 Linux 与 macOS (Darwin) 在
+ * haku-based-mac ARM64 信号上下文兼容层：统一封装 Linux 与 macOS (Darwin) 在
  * SIGSEGV / SIGBUS / SIGPROF 处理器中对寄存器、PC、SP、PSTATE、
  * SIMD (v0-v31) 及数据异常 ESR 的读写操作。
  */

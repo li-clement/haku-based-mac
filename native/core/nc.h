@@ -1,8 +1,8 @@
 /*
- * hakuX native core — common definitions.
+ * haku-based-mac native core — common definitions.
  *
  * The native core runs an Xbox title without QEMU: FEXCore (fork, branch
- * hakuX) executes the 32-bit guest behind a guest memory base, and the Xbox
+ * haku-based-mac) executes the 32-bit guest behind a guest memory base, and the Xbox
  * kernel is reimplemented in native/kernel. See
  * docs/superpowers/plans/2026-10-12-native-core-00-roadmap.md.
  */
@@ -23,6 +23,8 @@ extern "C" {
 
 /* Log line to stderr and the Android log under the given tag. */
 void nc_log(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+/* 打开持久化运行日志文件，使桌面端启动及 MoltenVK 告警也能完整落盘 */
+void nc_log_open_file(const char *path);
 /* A report line ("tag: text\n") to fd, or with fd < 0 to the log (the app's
  * on-demand dumps). */
 void nc_dump_line(int fd, const char *line, size_t len);

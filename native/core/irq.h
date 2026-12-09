@@ -1,5 +1,5 @@
 /*
- * hakuX native core — interrupt lines.
+ * haku-based-mac native core — interrupt lines.
  *
  * Devices set line levels from any host thread (PCI lines are level
  * triggered). An asserted line rings the CPU's doorbell, so the guest leaves

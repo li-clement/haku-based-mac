@@ -4,10 +4,10 @@
 # (taken from its front-end Common library without the rest of it), with the
 # directory-scoped definitions FEX sources expect.
 
-set(HAKUX_FEX_DIR "${CMAKE_CURRENT_LIST_DIR}/../../external/fex" CACHE PATH "Checkout of the FEX fork (branch hakuX)")
-if(NOT EXISTS "${HAKUX_FEX_DIR}/CMakeLists.txt")
-  message(FATAL_ERROR "No FEX fork at ${HAKUX_FEX_DIR}: git submodule update --init external/fex "
-    "(and its submodules, android/README.md), or set HAKUX_FEX_DIR")
+set(HAKU_BASED_MAC_FEX_DIR "${CMAKE_CURRENT_LIST_DIR}/../../external/fex" CACHE PATH "Checkout of the FEX fork (branch hakuX)")
+if(NOT EXISTS "${HAKU_BASED_MAC_FEX_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "No FEX fork at ${HAKU_BASED_MAC_FEX_DIR}: git submodule update --init external/fex "
+    "(and its submodules, android/README.md), or set HAKU_BASED_MAC_FEX_DIR")
 endif()
 
 # FEXCore only. No thunks, tests, FEXConfig, telemetry, glibc jemalloc,
@@ -27,36 +27,33 @@ set(BUILD_FEX_LINUX_TESTS       OFF     CACHE BOOL   "" FORCE)
 set(ENABLE_ASSERTIONS           OFF     CACHE BOOL   "" FORCE)
 set(TUNE_CPU                    none    CACHE STRING "" FORCE)
 
-# HAKUX_ARCH: the CPUs the build may assume, for FEX (its TUNE_ARCH) and the
-# core alike, e.g. armv8.2-a+fp16+dotprod+rcpc (the Snapdragon 865 up: the
-# RP5, the Odin 3). Empty: FEX's generic armv8-a+crc, the core's NDK default,
-# which runs anywhere but calls out for every atomic read-modify-write.
-set(HAKUX_ARCH "" CACHE STRING "-march for FEX and the core (empty: generic)")
-if(HAKUX_ARCH)
-  set(TUNE_ARCH "${HAKUX_ARCH}" CACHE STRING "" FORCE)
-  add_compile_options("-march=${HAKUX_ARCH}")
+# HAKU_BASED_MAC_ARCH: 面向 FEX (TUNE_ARCH) 与模拟核心的目标 CPU 架构
+set(HAKU_BASED_MAC_ARCH "" CACHE STRING "-march for FEX and the core (empty: generic)")
+if(HAKU_BASED_MAC_ARCH)
+  set(TUNE_ARCH "${HAKU_BASED_MAC_ARCH}" CACHE STRING "" FORCE)
+  add_compile_options("-march=${HAKU_BASED_MAC_ARCH}")
 else()
   set(TUNE_ARCH generic CACHE STRING "" FORCE)
 endif()
 
 if(NOT TARGET FEXCore)
-  add_subdirectory("${HAKUX_FEX_DIR}" "${CMAKE_BINARY_DIR}/fex-build" EXCLUDE_FROM_ALL)
+  add_subdirectory("${HAKU_BASED_MAC_FEX_DIR}" "${CMAKE_BINARY_DIR}/fex-build" EXCLUDE_FROM_ALL)
 endif()
 
 if(NOT TARGET nc_fex)
   set(NC_FEX_SRCS
-    "${HAKUX_FEX_DIR}/Source/Common/HostFeatures.cpp"
-    "${HAKUX_FEX_DIR}/Source/Common/CPUInfo.cpp"
+    "${HAKU_BASED_MAC_FEX_DIR}/Source/Common/HostFeatures.cpp"
+    "${HAKU_BASED_MAC_FEX_DIR}/Source/Common/CPUInfo.cpp"
   )
   if(NOT APPLE)
     list(APPEND NC_FEX_SRCS
-      "${HAKUX_FEX_DIR}/Source/Common/Linux/LinuxVersion.cpp"
+      "${HAKU_BASED_MAC_FEX_DIR}/Source/Common/Linux/LinuxVersion.cpp"
     )
   endif()
   add_library(nc_fex STATIC ${NC_FEX_SRCS})
   target_compile_features(nc_fex PUBLIC cxx_std_20)
   target_include_directories(nc_fex PUBLIC
-    "${HAKUX_FEX_DIR}/Source"
+    "${HAKU_BASED_MAC_FEX_DIR}/Source"
     "${CMAKE_BINARY_DIR}/fex-build/Source"
   )
   # FEX sets these per directory (add_compile_definitions), so sources built
