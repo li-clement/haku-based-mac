@@ -81,27 +81,75 @@ static bool name_eq(const uint8_t *a, size_t alen, const char *b, size_t blen)
     return true;
 }
 
-/* Depth-first over the whole tree: robust against any ordering differences. */
-static bool dir_search(const uint8_t *dir, uint32_t size, uint32_t off, const char *name,
-                       size_t namelen, NcDiscFile *out, unsigned depth)
+/* 使用显式动态栈迭代前序遍历整个目录树，结合 visited 位图防环，避免深层退化二叉树触发深度截断。 */
+static bool dir_search(const uint8_t *dir, uint32_t size, const char *name,
+                       size_t namelen, NcDiscFile *out)
 {
-    if (off + 14 > size || depth > 64) {
+    if (size < 14) {
         return false;
     }
-    const uint8_t *e = dir + off;
-    uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
-    if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
-        return false; /* padding */
+    const uint32_t nwords = size >> 2;
+    uint8_t *visited = calloc(((size_t)nwords + 7u) >> 3, 1);
+    size_t scap = 256, sp = 0;
+    uint32_t *stack = malloc(scap * sizeof(*stack));
+    if (!visited || !stack) {
+        free(visited);
+        free(stack);
+        return false;
     }
-    uint8_t nlen = e[13];
-    if (off + 14 + nlen <= size && name_eq(e + 14, nlen, name, namelen)) {
-        out->sector = nc_rd32(e + 4);
-        out->size = nc_rd32(e + 8);
-        out->attr = e[12];
-        return true;
+
+    bool found = false;
+    visited[0] |= 1u;
+    stack[sp++] = 0;
+
+    while (sp > 0) {
+        const uint32_t off = stack[--sp];
+        if (off + 14u > size) {
+            continue;
+        }
+        const uint8_t *e = dir + off;
+        const uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
+        if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
+            continue; /* 扇区末尾填充项 */
+        }
+        const uint8_t nlen = e[13];
+        if (off + 14u + nlen <= size && name_eq(e + 14, nlen, name, namelen)) {
+            out->sector = nc_rd32(e + 4);
+            out->size = nc_rd32(e + 8);
+            out->attr = e[12];
+            found = true;
+            break;
+        }
+        /* 先压右子节点再压左子节点，使出栈顺序保持先左后右，与原递归前序一致 */
+        const uint16_t children[2] = {right, left};
+        for (int i = 0; i < 2; i++) {
+            const uint16_t child = children[i];
+            if (!child || child == 0xFFFF) {
+                continue;
+            }
+            const uint32_t coff = (uint32_t)child * 4u;
+            const uint32_t idx = child;
+            if (coff + 14u > size || idx >= nwords || (visited[idx >> 3] & (1u << (idx & 7)))) {
+                continue;
+            }
+            visited[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+            if (sp == scap) {
+                size_t ncap = scap * 2u;
+                uint32_t *ns = realloc(stack, ncap * sizeof(*stack));
+                if (!ns) {
+                    goto done;
+                }
+                stack = ns;
+                scap = ncap;
+            }
+            stack[sp++] = coff;
+        }
     }
-    return (left && left != 0xFFFF && dir_search(dir, size, left * 4u, name, namelen, out, depth + 1)) ||
-           (right && right != 0xFFFF && dir_search(dir, size, right * 4u, name, namelen, out, depth + 1));
+
+done:
+    free(stack);
+    free(visited);
+    return found;
 }
 
 /* the disc's own files */
@@ -129,7 +177,7 @@ static bool disc_find(const NcDisc *d, const char *path, NcDiscFile *out)
         }
         bool ok = pread_all(d->fd, dir, cur.size,
                             d->part_off + (uint64_t)cur.sector * NC_XDVDFS_SECTOR) &&
-                  dir_search(dir, cur.size, 0, p, (size_t)(end - p), &cur, 0);
+                  dir_search(dir, cur.size, p, (size_t)(end - p), &cur);
         free(dir);
         if (!ok) {
             return false;

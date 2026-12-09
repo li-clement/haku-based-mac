@@ -2106,31 +2106,77 @@ typedef struct DirEntry {
     bool dir;
 } DirEntry;
 
-static void disc_dir_walk(const uint8_t *dir, uint32_t size, uint32_t off, DirEntry *out, unsigned *n, unsigned cap,
-                          unsigned depth)
+/* 使用显式动态栈迭代中序遍历目录树，结合 visited 位图防环，保证深层退化二叉树完整枚举。 */
+static void disc_dir_walk(const uint8_t *dir, uint32_t size, DirEntry *out, unsigned *n, unsigned cap)
 {
-    if (off + 14 > size || depth > 64 || *n >= cap) {
+    if (size < 14 || *n >= cap) {
         return;
     }
-    const uint8_t *e = dir + off;
-    const uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
-    if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
+    const uint32_t nwords = size >> 2;
+    uint8_t *visited = calloc(((size_t)nwords + 7u) >> 3, 1);
+    size_t scap = 256, sp = 0;
+    uint32_t *stack = malloc(scap * sizeof(*stack));
+    if (!visited || !stack) {
+        free(visited);
+        free(stack);
         return;
     }
-    if (left && left != 0xFFFF) { /* 0: no subtree */
-        disc_dir_walk(dir, size, left * 4u, out, n, cap, depth + 1);
+
+    uint32_t cur = 0;
+    bool has_cur = true;
+    while ((has_cur || sp > 0) && *n < cap) {
+        while (has_cur) {
+            const uint32_t idx = cur >> 2;
+            if (cur + 14u > size || idx >= nwords || (visited[idx >> 3] & (1u << (idx & 7)))) {
+                has_cur = false;
+                break;
+            }
+            const uint8_t *e = dir + cur;
+            const uint16_t left = nc_rd16(e), right = nc_rd16(e + 2);
+            if (left == 0xFFFF && right == 0xFFFF && e[12] == 0xFF) {
+                has_cur = false; /* 扇区末尾填充项 */
+                break;
+            }
+            visited[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+            if (sp == scap) {
+                size_t ncap = scap * 2u;
+                uint32_t *ns = realloc(stack, ncap * sizeof(*stack));
+                if (!ns) {
+                    goto done;
+                }
+                stack = ns;
+                scap = ncap;
+            }
+            stack[sp++] = cur;
+            if (left && left != 0xFFFF) { /* 0 表示无左子树 */
+                cur = (uint32_t)left * 4u;
+            } else {
+                has_cur = false;
+            }
+        }
+        if (sp == 0) {
+            break;
+        }
+        const uint32_t off = stack[--sp];
+        const uint8_t *e = dir + off;
+        const uint16_t right = nc_rd16(e + 2);
+        const uint8_t nlen = e[13];
+        if (*n < cap && off + 14u + nlen <= size && nlen < sizeof(out->name)) {
+            DirEntry *d = &out[(*n)++];
+            memcpy(d->name, e + 14, nlen);
+            d->name[nlen] = 0;
+            d->size = nc_rd32(e + 8);
+            d->dir = (e[12] & 0x10) != 0;
+        }
+        if (right && right != 0xFFFF) {
+            cur = (uint32_t)right * 4u;
+            has_cur = true;
+        }
     }
-    const uint8_t nlen = e[13];
-    if (*n < cap && off + 14 + nlen <= size && nlen < sizeof(out->name)) {
-        DirEntry *d = &out[(*n)++];
-        memcpy(d->name, e + 14, nlen);
-        d->name[nlen] = 0;
-        d->size = nc_rd32(e + 8);
-        d->dir = e[12] & 0x10;
-    }
-    if (right && right != 0xFFFF) {
-        disc_dir_walk(dir, size, right * 4u, out, n, cap, depth + 1);
-    }
+
+done:
+    free(stack);
+    free(visited);
 }
 
 /* A mod's file or folder in a disc folder's listing (nc_disc_overlay_list):
@@ -2165,7 +2211,7 @@ static unsigned list_dir(NcKernel *k, const NcFile *nf, DirEntry *out, unsigned 
         if (nf->disc.size && nf->disc.sector < NC_DISC_OVERLAY) {
             uint8_t *dir = malloc(nf->disc.size);
             if (dir && nc_disc_read(k->disc, &nf->disc, 0, dir, nf->disc.size)) {
-                disc_dir_walk(dir, nf->disc.size, 0, out, &n, cap, 0);
+                disc_dir_walk(dir, nf->disc.size, out, &n, cap);
             }
             free(dir);
         }
