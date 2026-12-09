@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="470" viewBox="0 0 960 470">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#07120c"/>
+      <stop offset="100%" stop-color="#0a0f0d"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6fd12a"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6fd12a"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="470" rx="16" fill="url(#bg)" stroke="#1e3a29" stroke-width="1.5"/>
+
+  <!-- 背景网格纹理 -->
+  <g stroke="#6fd12a" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 94 H960 M0 188 H960 M0 282 H960 M0 376 H960"/>
+    <path d="M160 0 V470 M320 0 V470 M480 0 V470 M640 0 V470 M800 0 V470"/>
+  </g>
+
+  <!-- 标题 -->
+  <text x="480" y="34" text-anchor="middle" fill="#e2f8e9" font-family="PingFang SC, SF Pro Display, -apple-system, sans-serif" font-size="17" font-weight="700" letter-spacing="0.5">haku-based-mac 系统架构 (Apple Silicon / arm64)</text>
+
+  <!-- 第一层：macOS 桌面前端与命令行工具 -->
+  <rect x="40" y="54" width="880" height="82" rx="12" fill="#0d1e14" stroke="#6fd12a" stroke-width="1.4"/>
+  <rect x="40" y="54" width="6" height="82" rx="3" fill="url(#accentBar)"/>
+  <text x="64" y="80" fill="#6fd12a" font-family="PingFang SC, SF Pro Display, -apple-system, sans-serif" font-size="14" font-weight="700">前端层 · macOS 桌面应用 (hakuX.app) 与命令行运行器 (xboxrun)</text>
+  <rect x="64" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="163" y="112" text-anchor="middle" fill="#d7f3e0" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">Cocoa 顶部菜单与错误弹窗</text>
+  <rect x="276" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="375" y="112" text-anchor="middle" fill="#d7f3e0" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">待机贴图界面与拖放启动</text>
+  <rect x="488" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="587" y="112" text-anchor="middle" fill="#d7f3e0" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">SDL3 窗口与 HID 手柄输入</text>
+  <rect x="700" y="92" width="196" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="798" y="112" text-anchor="middle" fill="#d7f3e0" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">xboxrun (抓帧与内核追踪)</text>
+
+  <!-- 连线：前端到核心 -->
+  <line x1="250" y1="136" x2="250" y2="168" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="710" y1="136" x2="710" y2="168" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- 第二层左：CPU、内存与内核 -->
+  <rect x="40" y="172" width="425" height="162" rx="12" fill="#0d1b14" stroke="#2f6f44" stroke-width="1.4"/>
+  <text x="60" y="198" fill="#6fd12a" font-family="PingFang SC, SF Pro Display, -apple-system, sans-serif" font-size="14" font-weight="700">CPU、虚拟内存与 Xbox 内核核心</text>
+  <rect x="60" y="212" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="232" text-anchor="middle" fill="#e5f7eb" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">FEXCore x86-32 ARM64 JIT（W^X 适配与 RDTSC 校准）</text>
+  <rect x="60" y="252" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="272" text-anchor="middle" fill="#e5f7eb" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">16 KiB 宿主页 ↔ 4 KiB 客户页分槽映射与块紧缩</text>
+  <rect x="60" y="292" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="312" text-anchor="middle" fill="#e5f7eb" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">Xbox 内核 HLE · 迭代式 XDVDFS · .hxs 即时存档</text>
+
+  <!-- 核心横向关联 -->
+  <line x1="465" y1="253" x2="495" y2="253" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- 第二层右：NV2A 图形与 MCPX 音频 -->
+  <rect x="495" y="172" width="425" height="162" rx="12" fill="#0d1820" stroke="#2b6b84" stroke-width="1.4"/>
+  <text x="515" y="198" fill="#38bdf8" font-family="PingFang SC, SF Pro Display, -apple-system, sans-serif" font-size="14" font-weight="700">NV2A 图形 HLE 与 MCPX 音频后端</text>
+  <rect x="515" y="212" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="232" text-anchor="middle" fill="#e0f4fc" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">NV2A Push-Buffer HLE → Vulkan 1.3 · MoltenVK (Metal)</text>
+  <rect x="515" y="252" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="272" text-anchor="middle" fill="#e0f4fc" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">CAMetalLayer · CVDisplayLink 垂直同步 · FXAA / SGSR</text>
+  <rect x="515" y="292" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="312" text-anchor="middle" fill="#e0f4fc" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="12">MCPX APU (移植自 xemu) → CoreAudio AudioQueue (48 kHz)</text>
+
+  <!-- 连线：核心到硬件 -->
+  <line x1="250" y1="334" x2="250" y2="366" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="710" y1="334" x2="710" y2="366" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- 第三层：Apple Silicon 硬件层 -->
+  <rect x="40" y="370" width="880" height="76" rx="12" fill="#0b1410" stroke="#374151" stroke-width="1.4"/>
+  <text x="64" y="395" fill="#9ca3af" font-family="PingFang SC, SF Pro Display, -apple-system, sans-serif" font-size="13" font-weight="700">Apple Silicon 硬件平台 (macOS arm64 · 原生 16 KiB 页)</text>
+  <rect x="64" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="163" y="424" text-anchor="middle" fill="#cbd5e1" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">Apple M 系列处理器 (CNTVCT)</text>
+  <rect x="276" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="375" y="424" text-anchor="middle" fill="#cbd5e1" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">Apple GPU (Metal 后端)</text>
+  <rect x="488" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="587" y="424" text-anchor="middle" fill="#cbd5e1" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">CoreAudio 与 CoreVideo</text>
+  <rect x="700" y="406" width="196" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="798" y="424" text-anchor="middle" fill="#cbd5e1" font-family="PingFang SC, SF Pro Text, -apple-system, sans-serif" font-size="11.5">USB / 蓝牙手柄输入</text>
+</svg>

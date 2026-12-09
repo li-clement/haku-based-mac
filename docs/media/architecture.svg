@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="470" viewBox="0 0 960 470">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#07120c"/>
+      <stop offset="100%" stop-color="#0a0f0d"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6fd12a"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6fd12a"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="470" rx="16" fill="url(#bg)" stroke="#1e3a29" stroke-width="1.5"/>
+
+  <!-- Subtle background grid -->
+  <g stroke="#6fd12a" stroke-opacity="0.05" stroke-width="1">
+    <path d="M0 94 H960 M0 188 H960 M0 282 H960 M0 376 H960"/>
+    <path d="M160 0 V470 M320 0 V470 M480 0 V470 M640 0 V470 M800 0 V470"/>
+  </g>
+
+  <!-- Title -->
+  <text x="480" y="34" text-anchor="middle" fill="#e2f8e9" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" letter-spacing="0.5">haku-based-mac Architecture (Apple Silicon / arm64)</text>
+
+  <!-- Layer 1: Desktop Frontend -->
+  <rect x="40" y="54" width="880" height="82" rx="12" fill="#0d1e14" stroke="#6fd12a" stroke-width="1.4"/>
+  <rect x="40" y="54" width="6" height="82" rx="3" fill="url(#accentBar)"/>
+  <text x="64" y="80" fill="#6fd12a" font-family="SF Pro Display, -apple-system, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700">FRONTEND · macOS Desktop App (hakuX.app) &amp; CLI (xboxrun)</text>
+  <rect x="64" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="163" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">Cocoa Menu Bar &amp; NSAlert</text>
+  <rect x="276" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="375" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">HakuXIdleView &amp; Drag-n-Drop</text>
+  <rect x="488" y="92" width="198" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="587" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">SDL3 Window &amp; Gamepads</text>
+  <rect x="700" y="92" width="196" height="32" rx="6" fill="#132b1d" stroke="#28593c"/>
+  <text x="798" y="112" text-anchor="middle" fill="#d7f3e0" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">xboxrun (Capture / Trace)</text>
+
+  <!-- Connectors Layer 1 -> Layer 2 -->
+  <line x1="250" y1="136" x2="250" y2="168" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="710" y1="136" x2="710" y2="168" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- Layer 2 Left: CPU & Kernel -->
+  <rect x="40" y="172" width="425" height="162" rx="12" fill="#0d1b14" stroke="#2f6f44" stroke-width="1.4"/>
+  <text x="60" y="198" fill="#6fd12a" font-family="SF Pro Display, -apple-system, Arial, sans-serif" font-size="14" font-weight="700">CPU, MEMORY &amp; XBOX KERNEL CORE</text>
+  <rect x="60" y="212" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="232" text-anchor="middle" fill="#e5f7eb" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">FEXCore x86-32 ARM64 JIT (fex-macos.patch, W^X &amp; RDTSC)</text>
+  <rect x="60" y="252" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="272" text-anchor="middle" fill="#e5f7eb" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">16 KiB Host ↔ 4 KiB Guest VM Split-Slot &amp; Compaction</text>
+  <rect x="60" y="292" width="385" height="32" rx="6" fill="#12271b" stroke="#244d35"/>
+  <text x="252" y="312" text-anchor="middle" fill="#e5f7eb" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">Xbox Kernel HLE · Iterative XDVDFS · .hxs Save States</text>
+
+  <!-- Bidirectional bridge -->
+  <line x1="465" y1="253" x2="495" y2="253" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Layer 2 Right: Graphics & Audio -->
+  <rect x="495" y="172" width="425" height="162" rx="12" fill="#0d1820" stroke="#2b6b84" stroke-width="1.4"/>
+  <text x="515" y="198" fill="#38bdf8" font-family="SF Pro Display, -apple-system, Arial, sans-serif" font-size="14" font-weight="700">NV2A GRAPHICS &amp; MCPX AUDIO HLE</text>
+  <rect x="515" y="212" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="232" text-anchor="middle" fill="#e0f4fc" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">NV2A Push-Buffer HLE → Vulkan 1.3 · MoltenVK (Metal)</text>
+  <rect x="515" y="252" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="272" text-anchor="middle" fill="#e0f4fc" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">CAMetalLayer · CVDisplayLink VSync · FXAA &amp; SGSR</text>
+  <rect x="515" y="292" width="385" height="32" rx="6" fill="#11232e" stroke="#234d63"/>
+  <text x="707" y="312" text-anchor="middle" fill="#e0f4fc" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="12">MCPX APU (xemu) → CoreAudio AudioQueue (48 kHz)</text>
+
+  <!-- Connectors Layer 2 -> Layer 3 -->
+  <line x1="250" y1="334" x2="250" y2="366" stroke="#6fd12a" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="710" y1="334" x2="710" y2="366" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- Layer 3: Apple Silicon Hardware -->
+  <rect x="40" y="370" width="880" height="76" rx="12" fill="#0b1410" stroke="#374151" stroke-width="1.4"/>
+  <text x="64" y="395" fill="#9ca3af" font-family="SF Pro Display, -apple-system, Arial, sans-serif" font-size="13" font-weight="700">APPLE SILICON PLATFORM (macOS arm64 · 16 KiB Pages)</text>
+  <rect x="64" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="163" y="424" text-anchor="middle" fill="#cbd5e1" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">Apple M-Series CPU (CNTVCT)</text>
+  <rect x="276" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="375" y="424" text-anchor="middle" fill="#cbd5e1" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">Apple GPU via Metal</text>
+  <rect x="488" y="406" width="198" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="587" y="424" text-anchor="middle" fill="#cbd5e1" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">CoreAudio &amp; CoreVideo</text>
+  <rect x="700" y="406" width="196" height="28" rx="6" fill="#141e19" stroke="#2b3b33"/>
+  <text x="798" y="424" text-anchor="middle" fill="#cbd5e1" font-family="SF Pro Text, -apple-system, Arial, sans-serif" font-size="11.5">USB / Bluetooth Gamepads</text>
+</svg>
